@@ -76,11 +76,10 @@
   let leftSidebar = document.getElementById('leftSidebar')
   let root = document.querySelector(':root');
   let componentRows = document.getElementById('componentRows')
+  // 从 localStorage 恢复：设置变更触发 reload 后首帧即为正确状态，
+  // 不必等主进程重新下发 IPC，避免“上课计时”闪断
   let isClassCountdown = true
   let isClassHidden = false
-  // 从 localStorage 恢复：设置变更触发 reload 后首帧即为正确状态，
-  // 不必等主进程重新下发 IPC，避免“次日课表”闪断
-  let showNextDayAfterSchool = localStorage.getItem('showNextDayAfterSchool') === '1'
   // 位置模式首帧：同步读 localStorage 缓存（loadScheduleConfig 是异步的），
   // 避免 reload 后异步加载配置期间按旧位置渲染一帧
   document.documentElement.dataset.position = localStorage.getItem('windowPositionMode') || 'top'
@@ -284,10 +283,14 @@
     });
   }
 
-  function setScheduleClass() {
+  // 生成单个课表实例的课程 HTML。data 为当天或次日课表数据；
+  // 次日课表没有当前/即将开始的概念，内嵌倒计时也不会出现
+  function buildScheduleClassHtml(data) {
     let classHtml = '';
-    const fusion = scheduleData.fusion;
-    const highlightedIndex = scheduleData.currentHighlight.displayIndex ?? scheduleData.currentHighlight.index;
+    const fusion = data.fusion;
+    const highlightedIndex = data.currentHighlight.displayIndex ?? data.currentHighlight.index;
+    // 无当前/即将开始的时间段时（空档内），用 endedCount 标记已经结束的课程前缀
+    const endedUntil = data.currentHighlight.endedCount ?? data.currentHighlight.index;
     // 右侧竖排模式下行已变为列，没有“下方组件”的概念：
     // 高亮课程/课间始终展开为“全称 + 内联倒计时”，变色规则不变
     const isRightLayout = document.documentElement.dataset.position === 'right';
@@ -297,21 +300,21 @@
     // 避免悬浮倒计时框遮挡下方组件
     const wantInlineCountdown = settings?.countdown_style === 'inline';
     const showInlineCountdown = (isRightLayout || wantInlineCountdown || hasComponentBelowSchedule())
-      && (isClassCountdown || scheduleData.currentHighlight.isBreak);
-    if (scheduleData.currentHighlight.isNextDay) {
+      && (isClassCountdown || data.currentHighlight.isBreak);
+    if (data.currentHighlight.isNextDay) {
       classHtml += '<div class="class breakClassExpanded stateTransition">明天</div>';
     }
-    for (let i = 0; i < scheduleData.scheduleArray.length; i++) {
-      const isBreakPosition = showInlineCountdown && scheduleData.currentHighlight.isBreak && scheduleData.currentHighlight.index === i && i < scheduleData.scheduleArray.length;
+    for (let i = 0; i < data.scheduleArray.length; i++) {
+      const isBreakPosition = showInlineCountdown && data.currentHighlight.isBreak && data.currentHighlight.index === i && i < data.scheduleArray.length;
       const isFusionStart = fusion && i === fusion.start;
       const isInsideFusion = fusion && i >= fusion.start && i <= fusion.end;
       if (isBreakPosition) {
-        classHtml += `<div class="class breakClassExpanded stateTransition" id="highlighted"><span class="expandedClassName"></span><span class="inlineCountdown">${scheduleData.currentHighlight.countdownText}</span><span class="inlineProgress"><i></i></span></div>`;
+        classHtml += `<div class="class breakClassExpanded stateTransition" id="highlighted"><span class="expandedClassName"></span><span class="inlineCountdown">${data.currentHighlight.countdownText}</span><span class="inlineProgress"><i></i></span></div>`;
       }
-      if (!isBreakPosition && scheduleData.divider.indexOf(i) != -1)
+      if (!isBreakPosition && data.divider.indexOf(i) != -1)
         classHtml += '<div class="divider"></div>'
       if (isInsideFusion && !isFusionStart) continue;
-      let inner = scheduleData.scheduleArray[i]
+      let inner = data.scheduleArray[i]
       if (isFusionStart && fusion.subject) inner = fusion.subject;
       if (inner === undefined || inner === null) inner = ''
       inner = String(inner)
@@ -332,38 +335,55 @@
       if (inner.indexOf('@') != -1) {
         inner = `<div><div style="display:inline">${inner.split('@')[0]}</div><div class="subClass">${inner.split('@')[1]}</div></div>`
       }
-      if (highlightedIndex == i && scheduleData.currentHighlight.isBreak && !showInlineCountdown) {
+      if (highlightedIndex == i && data.currentHighlight.isBreak && !showInlineCountdown) {
         classHtml += `<div class="class upcoming" id="highlighted">${inner}</div>`
       }
-      else if (highlightedIndex == i && !scheduleData.currentHighlight.isBreak) {
-        if (scheduleData.currentHighlight.type === 'current') {
+      else if (highlightedIndex == i && !data.currentHighlight.isBreak) {
+        if (data.currentHighlight.type === 'current') {
           if (showInlineCountdown)
-            classHtml += `<div class="class current currentClassExpanded stateTransition" id="highlighted"><span class="expandedClassName"></span><span class="inlineCountdown">${scheduleData.currentHighlight.countdownText}</span><span class="inlineProgress"><i></i></span></div>`
+            classHtml += `<div class="class current currentClassExpanded stateTransition" id="highlighted"><span class="expandedClassName"></span><span class="inlineCountdown">${data.currentHighlight.countdownText}</span><span class="inlineProgress"><i></i></span></div>`
           else
             classHtml += `<div class="class current" id="highlighted">${inner}</div>`
         }
-        else if (scheduleData.currentHighlight.isEnd)
+        else if (data.currentHighlight.isEnd)
           classHtml += `<div class="class ended" id="highlighted">${inner}</div>`
-        else if (scheduleData.currentHighlight.type === 'upcoming')
+        else if (data.currentHighlight.type === 'upcoming')
           classHtml += `<div class="class upcoming" id="highlighted">${inner}</div>`
       }
       else {
-        if (scheduleData.currentHighlight.index > i)
+        if (endedUntil > i)
           classHtml += `<div class="class ended">${inner}</div>`
         else
           classHtml += `<div class="class">${inner}</div>`
       }
     }
-    if (showInlineCountdown && scheduleData.currentHighlight.isBreak && scheduleData.currentHighlight.index === scheduleData.scheduleArray.length) {
-      classHtml += `<div class="class breakClassExpanded stateTransition" id="highlighted"><span class="expandedClassName"></span><span class="inlineCountdown">${scheduleData.currentHighlight.countdownText}</span><span class="inlineProgress"><i></i></span></div>`;
+    if (showInlineCountdown && data.currentHighlight.isBreak && data.currentHighlight.index === data.scheduleArray.length) {
+      classHtml += `<div class="class breakClassExpanded stateTransition" id="highlighted"><span class="expandedClassName"></span><span class="inlineCountdown">${data.currentHighlight.countdownText}</span><span class="inlineProgress"><i></i></span></div>`;
     }
     // 时间点晚于全部时间段的分割线：显示在最后一节课之后
-    if (scheduleData.divider.indexOf(scheduleData.scheduleArray.length) != -1)
+    if (data.divider.indexOf(data.scheduleArray.length) != -1)
       classHtml += '<div class="divider"></div>'
-    document.querySelectorAll('.scheduleComponent .classContainer').forEach((element) => {
-      element.innerHTML = classHtml;
+    return classHtml;
+  }
+
+  function setScheduleClass() {
+    // 每个课表实例独立决定显示当天还是次日课表：
+    // always=始终显示次日；afterSchool=放学后切换（默认，兼容旧行为）；never=始终显示当天
+    const instances = flattenComponents(getComponentLayout());
+    let nextDayData = null;
+    document.querySelectorAll('.scheduleComponent').forEach((scheduleElement) => {
+      const instance = instances.find((component) => component.id === scheduleElement.dataset.componentId);
+      const mode = instance?.options?.nextDay || 'afterSchool';
+      const showNextDay = mode === 'always' || (mode === 'afterSchool' && scheduleData.isFinished === true);
+      if (showNextDay && !nextDayData) nextDayData = getNextDayScheduleData();
+      const data = showNextDay ? nextDayData : scheduleData;
+      // 次日课表的浮层/进度条没有意义，用类名统一隐藏
+      scheduleElement.classList.toggle('nextDaySchedule', showNextDay);
+      const element = scheduleElement.querySelector('.classContainer');
+      if (!element) return;
+      element.innerHTML = buildScheduleClassHtml(data);
       const expandedClassName = element.querySelector('.expandedClassName');
-      if (expandedClassName) expandedClassName.textContent = scheduleData.currentHighlight.fullName || '';
+      if (expandedClassName) expandedClassName.textContent = data.currentHighlight.fullName || '';
     });
     classContainer = document.querySelector('.scheduleComponent .classContainer');
     inlineCountdown = classContainer?.querySelector('.inlineCountdown');
@@ -394,8 +414,12 @@
   // 防止 tick 每拍“校正 display”把动画半途掐掉。
   let countdownPopupState = null
   const countdownHiding = new WeakSet()
+  // 悬浮框与定位相关的布局键（课程名 + 倒计时位数），变化时才重新居中
+  let countdownLayoutKey = ''
   // 每个悬浮窗正在播放显隐动画时的 rAF 句柄（快速来回切换时取消旧循环）
   const popupAnimFrames = new WeakMap()
+  // 每个悬浮窗当前正在播放的高度动画（显隐被打断时先量当前高度再接力）
+  const popupHeightAnims = new WeakMap()
 
   // 悬浮窗 0px 展开/收起期间，窗口高度必须随动画逐帧生长/收缩；
   // 仅靠每秒一次的 tick 上报会让窗口在整段动画结束后才 resize，
@@ -416,28 +440,48 @@
   }
 
   function animateCountdownContainer(el, show) {
+    // 打断接力：先在旧动画仍在播放时量出当前实际高度/透明度，再取消它。
+    // 直接取消会让高度瞬间回到 0 或 auto（全高），随后新动画从端点重播，
+    // 快速开关“课上计时”时就会看到一次跳变。
+    const prev = popupHeightAnims.get(el)
+    let fromHeight = 0
+    let fromOpacity = 0
+    if (prev) {
+      fromHeight = el.getBoundingClientRect().height
+      fromOpacity = Number(getComputedStyle(el).opacity) || 0
+      prev.cancel()
+      popupHeightAnims.delete(el)
+    }
     if (show) {
+      countdownHiding.delete(el)
       el.style.display = 'block'
       const height = el.offsetHeight || el.scrollHeight
-      if (height > 0) {
-        const anim = el.animate([
-          { height: '0px', opacity: 0, overflow: 'hidden' },
-          { height: height + 'px', opacity: 1, overflow: 'hidden' }
-        ], { duration: 300, easing: 'cubic-bezier(.22,.9,.26,1.08)' })
-        pumpWindowBoundsWhileAnimating(el, anim)
+      if (height <= 0) return
+      const start = Math.min(fromHeight > 0 ? fromHeight : 0, height)
+      const anim = el.animate([
+        { height: start + 'px', opacity: fromHeight > 0 ? fromOpacity : 0, overflow: 'hidden' },
+        { height: height + 'px', opacity: 1, overflow: 'hidden' }
+      ], { duration: start > 0 ? 220 : 300, easing: 'cubic-bezier(.22,.9,.26,1.08)' })
+      popupHeightAnims.set(el, anim)
+      pumpWindowBoundsWhileAnimating(el, anim)
+      anim.onfinish = () => {
+        if (popupHeightAnims.get(el) === anim) popupHeightAnims.delete(el)
       }
     } else {
-      if (el.style.display === 'none' || countdownHiding.has(el)) return
-      const height = el.offsetHeight
+      if (el.style.display === 'none') return
+      // 收起同理：可能正处在展开动画的中途，从当前高度继续收，而不是先弹回全高
+      const height = fromHeight > 0 ? fromHeight : el.offsetHeight
       if (height <= 0) { el.style.display = 'none'; return }
       countdownHiding.add(el)
       const anim = el.animate([
-        { height: height + 'px', opacity: 1, overflow: 'hidden' },
+        { height: height + 'px', opacity: fromHeight > 0 ? fromOpacity : 1, overflow: 'hidden' },
         { height: '0px', opacity: 0, overflow: 'hidden' }
-      ], { duration: 220, easing: 'ease-in' })
+      ], { duration: fromHeight > 0 ? 180 : 220, easing: 'ease-in' })
+      popupHeightAnims.set(el, anim)
       pumpWindowBoundsWhileAnimating(el, anim)
       anim.onfinish = () => {
         countdownHiding.delete(el)
+        if (popupHeightAnims.get(el) === anim) popupHeightAnims.delete(el)
         // 播完才真正 display:none；期间若已切回显示则保留
         if (countdownPopupState === false) el.style.display = 'none'
       }
@@ -471,6 +515,7 @@
     document.querySelectorAll('.scheduleComponent .countdownContainer').forEach((el) => {
       el.getAnimations().forEach((anim) => anim.cancel())
       countdownHiding.delete(el)
+      popupHeightAnims.delete(el)
     })
     countdownPopupState = null
     tick(true)
@@ -581,39 +626,94 @@
       if (countdown) countdown.innerText = scheduleData.currentHighlight.countdownText;
     });
     setCountdownPopupDisplay(popupVisible);
+    // 课程名/倒计时位数变化会改变悬浮框宽度，重新居中（等宽数字只有位数变化才影响宽度）
+    const layoutKey = `${scheduleData.currentHighlight.fullName}|${scheduleData.currentHighlight.countdownText ? scheduleData.currentHighlight.countdownText.length : 0}`;
+    if (popupVisible && layoutKey !== countdownLayoutKey) {
+      countdownLayoutKey = layoutKey;
+      // 内容变化（换课/位数变化）：允许平滑滑到新位置
+      refreshCountdownLayout(true);
+    }
   }
 
-  function setCountdownerPosition() {
+  // 课表视觉条的底边（相对悬浮框的定位父级）。
+  // 合并/轮播布局会把内层 .background 的内边距清零（padding:0），
+  // 此时 classContainer.offsetHeight 只剩文字区高度，比视觉条矮一截，
+  // 沿用旧的“top = classContainer.offsetHeight”会让三角与气泡整体上移、压进课表条。
+  // 这里改为取最外层承载背景的祖先的底边，普通布局下仍是自身高度，行为不变。
+  function getScheduleBarBottom() {
+    const host = countdownContainer.offsetParent || classContainer.closest('.scheduleComponent')
+    if (!host) return classContainer.offsetHeight
+    let visual = classContainer
+    let ancestor = classContainer.parentElement
+    while (ancestor && !ancestor.classList.contains('componentRow')) {
+      if (ancestor.classList.contains('background')) visual = ancestor
+      ancestor = ancestor.parentElement
+    }
+    if (visual === classContainer) return classContainer.offsetHeight
+    return visual.getBoundingClientRect().bottom - host.getBoundingClientRect().top
+  }
+
+  // options.animate === false：布局/字号/宽度变化引起的重定位要“瞬移”，
+  // 否则会看到气泡从旧位置慢慢滑向新位置，过程里三角与高亮格一直错开。
+  function setCountdownerPosition(options = {}) {
     if (!countdownContainer || !classContainer) return;
     let highlightElement = document.getElementById('highlighted')
     if (!highlightElement) return;
+    const barBottom = getScheduleBarBottom()
     let offset = {}
     if (scheduleData.currentHighlight.type === 'current') {
       offset = {
         x: highlightElement.offsetLeft - countdownContainer.offsetWidth / 2 + highlightElement.offsetWidth / 2,
-        y: classContainer.offsetHeight
+        y: barBottom
       }
     } else if (scheduleData.currentHighlight.type === 'upcoming') {
       if (scheduleData.currentHighlight.index != 0 && scheduleData.divider.indexOf(scheduleData.currentHighlight.index) != -1) {
         offset = {
           x: highlightElement.offsetLeft - countdownContainer.offsetWidth / 2 - Number(getComputedStyle(highlightElement).marginLeft.replace('px', '')) - getComputedStyle(root).getPropertyValue('--divider-width').replace('px', '') / 2 - getComputedStyle(root).getPropertyValue('--divider-margin').replace('px', ''),
-          y: classContainer.offsetHeight
+          y: barBottom
         }
       } else {
         offset = {
           x: highlightElement.offsetLeft - countdownContainer.offsetWidth / 2 - Number(getComputedStyle(highlightElement).marginLeft.replace('px', '')),
-          y: classContainer.offsetHeight
+          y: barBottom
         }
       }
     }
     if (scheduleData.currentHighlight.isEnd) {
       offset = {
         x: highlightElement.offsetLeft - countdownContainer.offsetWidth / 2 + highlightElement.offsetWidth + Number(getComputedStyle(highlightElement).marginLeft.replace('px', '')),
-        y: classContainer.offsetHeight
+        y: barBottom
       }
     }
+    // 没有高亮时间段（上学前/放学后）时不需要定位
+    if (typeof offset.x !== 'number' || typeof offset.y !== 'number') return
+    // 顶排模式下窗口全宽，悬浮框贴近屏幕左右边缘时按视口宽度钳制，
+    // 否则加大倒计时字号后宽出的部分会被窗口裁掉（right 竖排的窗口宽度本身按内容测量）
+    if (document.documentElement.dataset.position !== 'right') {
+      const width = countdownContainer.offsetWidth
+      const maxLeft = Math.max(0, document.documentElement.clientWidth - width)
+      offset.x = Math.min(Math.max(offset.x, 0), maxLeft)
+    }
+    if (options.animate === false) countdownContainer.classList.add('noTransition')
     countdownContainer.style.left = offset.x + 'px'
     countdownContainer.style.top = offset.y + 'px'
+    if (options.animate === false) {
+      // 强制样式落地后再恢复过渡，避免这次瞬移被 transition 拖出滑动尾巴
+      void countdownContainer.offsetWidth
+      countdownContainer.classList.remove('noTransition')
+    }
+  }
+
+  // 字号/内边距等外观参数热更新后，悬浮框宽度会变化，必须重新测量定位并同步窗口高度，
+  // 否则 left 仍按旧宽度计算（三角形与悬浮框错位）、窗口高度不足（内容被裁切）。
+  // 该变化不经过整页 reload，也不会触发 ResizeObserver（悬浮框是绝对定位、不影响行尺寸），
+  // 所以只能在这里显式重算。
+  // animate=true：课程名/倒计时位数切换这类内容变化，允许平滑滑到新位置。
+  function refreshCountdownLayout(animate = false) {
+    requestAnimationFrame(() => {
+      setCountdownerPosition({ animate })
+      reportWindowBounds()
+    })
   }
 
   // ===== 天气组件：主进程代理请求，10 分钟刷新一次 =====
@@ -700,7 +800,20 @@
       if (!element) return;
       const target = component.options.target || scheduleConfig.countdown_target;
       element.style.display = target === 'hidden' ? 'none' : '';
-      const value = target && target !== 'hidden' ? Math.ceil(Math.abs(new Date(target) - editedDate) / (1000 * 60 * 60 * 24)) : 0;
+      // 起始/目标日期按“本地自然日 0 点”解析：new Date('YYYY-MM-DD') 按 UTC 解析，
+      // 在东八区会落到当天 08:00，导致天数在早上第一节课后才减 1
+      const parseLocalDate = (value) => {
+        const text = String(value || '').trim();
+        const match = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text);
+        if (match) return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+        const parsed = new Date(text);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+      };
+      const startOfDay = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+      const targetDate = target && target !== 'hidden' ? parseLocalDate(target) : null;
+      const value = targetDate
+        ? Math.round(Math.abs(startOfDay(targetDate) - startOfDay(editedDate)) / (1000 * 60 * 60 * 24))
+        : 0;
       const days = element.querySelector('.countdownDays');
       if (days) {
         days.innerText = value;
@@ -709,9 +822,9 @@
       // 可选进度条：起止日期均为用户自定义日期，按整天计算 0~1
       const bar = element.querySelector('.dateProgress');
       if (bar) {
-        const startDate = component.options.start ? new Date(component.options.start) : null;
-        const endDate = target && target !== 'hidden' ? new Date(target) : null;
-        const valid = startDate && endDate && !Number.isNaN(startDate) && !Number.isNaN(endDate) && endDate > startDate;
+        const startDate = component.options.start ? parseLocalDate(component.options.start) : null;
+        const endDate = targetDate;
+        const valid = startDate && endDate && endDate > startDate;
         const show = component.options.showProgress === true && valid;
         bar.style.display = show ? '' : 'none';
         if (show) {
@@ -737,9 +850,14 @@
       scheduleData.currentHighlight.index != lastScheduleData.currentHighlight.index ||
       scheduleData.currentHighlight.fullName != lastScheduleData.currentHighlight.fullName ||
       scheduleData.currentHighlight.type != lastScheduleData.currentHighlight.type ||
-      scheduleData.currentHighlight.isNextDay != lastScheduleData.currentHighlight.isNextDay || reset) {
+      scheduleData.currentHighlight.endedCount != lastScheduleData.currentHighlight.endedCount ||
+      scheduleData.currentHighlight.isNextDay != lastScheduleData.currentHighlight.isNextDay ||
+      // 放学时刻到了要按“放学后”模式切换次日课表
+      scheduleData.isFinished != lastScheduleData.isFinished || reset) {
       setScheduleClass()
-      setCountdownerPosition()
+      // reset（首次渲染/重建布局/刷新页面）时直接落位，避免从默认位置滑入；
+      // 正常换课才用过渡滑向新高亮格
+      setCountdownerPosition({ animate: !reset })
       setBackgroundDisplay()
     }
     updateCountdownProgress()
@@ -1000,7 +1118,12 @@
       ipcRenderer.send('main-window-height', size.height);
     }
   }
-  new ResizeObserver(() => reportWindowBounds()).observe(componentRows)
+  // 行宽/行高变化（组件被拉宽、增减组件）后格子会重新分配宽度，
+  // 悬浮框需要跟随高亮格重新居中，否则三角会偏离格子中心。
+  new ResizeObserver(() => {
+    setCountdownerPosition({ animate: false })
+    reportWindowBounds()
+  }).observe(componentRows)
 
   function setScheduleDialog() {
     ipcRenderer.send('dialog', {
@@ -1084,12 +1207,6 @@
   ipcRenderer.on('ClassHidden', (e, arg) => {
     isClassHidden = arg
     tick(reset = true)
-  })
-
-  ipcRenderer.on('NextDayAfterSchool', (e, arg) => {
-    showNextDayAfterSchool = arg === true || arg === 'true' || arg === 1
-    localStorage.setItem('showNextDayAfterSchool', showNextDayAfterSchool ? '1' : '0')
-    tick(true)
   })
 
   // 主进程每秒心跳：窗口被遮挡、屏幕关闭甚至系统休眠期间，
@@ -1286,6 +1403,7 @@
     applyScheduleCss()
     applyTheme()
     tick(true)
+    refreshCountdownLayout()
   })
 
   // 外观页滑动条拖动期间的实时预览：不落盘、不 reload，直接热应用 CSS 变量，
@@ -1296,6 +1414,8 @@
     settings.css_style = cssStyle
     prevKeys.forEach((key) => { if (!(key in cssStyle)) root.style.removeProperty(key) })
     applyScheduleCss()
+    // 字号/内边距变化后悬浮框宽度改变：重新定位并同步窗口尺寸，避免三角形错位与内容裁切
+    refreshCountdownLayout()
   })
 
   ipcRenderer.on('setDayOffset', (e, arg) => {

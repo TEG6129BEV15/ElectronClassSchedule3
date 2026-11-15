@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button, Input, Select } from '@fluentui/react-components';
+import { Button, Input, Select, ToggleButton } from '@fluentui/react-components';
 import { Svg, ICONS } from '../../common/icons.jsx';
 import { createCardId, minutesToTimeText, sortCardsByTime, timeToMinutes } from './config-utils.js';
 
@@ -150,7 +150,7 @@ function computeRange(items, dividers) {
   return { rangeStart, rangeEnd };
 }
 
-function TimelineView({ cards, groupName, onAddClass, onAddBreak, onAddDivider, onChangeCard, onPatchCards, onRemoveCard }) {
+function TimelineView({ cards, groupName, onAddDivider, onInsertSlot, onChangeCard, onPatchCards, onRemoveCard }) {
   const scrollRef = useRef(null);
   const panelRef = useRef(null);
   const popoverRef = useRef(null);
@@ -171,6 +171,13 @@ function TimelineView({ cards, groupName, onAddClass, onAddBreak, onAddDivider, 
     ppmRef.current = next;
     setPpmState(next);
     localStorage.setItem('timetableTimelineZoom', String(next));
+  };
+  // 边界吸附：开启时相邻两段共用边界一起移动；
+  // 关闭时只移动指针所在的那一段（偏上=拖动上方段的结束，偏下=拖动下方段的开始）
+  const [snapEnabled, setSnapEnabledState] = useState(() => localStorage.getItem('timetableSnapEnabled') !== '0');
+  const setSnapEnabled = (value) => {
+    setSnapEnabledState(value);
+    localStorage.setItem('timetableSnapEnabled', value ? '1' : '0');
   };
   // 放缩锚点：{ time, viewportY } —— 光标/视口中心对应的时刻放缩前后保持不动
   const anchorRef = useRef(null);
@@ -229,6 +236,45 @@ function TimelineView({ cards, groupName, onAddClass, onAddBreak, onAddDivider, 
   const { rangeStart, rangeEnd } = computeRange(items, dividerItems);
   const canvasHeight = (rangeEnd - rangeStart) * ppm;
   const tickStep = tickStepFor(ppm);
+
+  // 时间线空档：显示范围内的空闲时间可就地插入上课/课间（不必先加到末尾再拖过来）。
+  // 按有效时间段合并后的区间计算空档，过矮的（放不下按钮）不显示。
+  const gapSegments = [];
+  {
+    const sorted = [...validItems].sort((a, b) => a.start - b.start);
+    let cursor = rangeStart;
+    sorted.forEach((item) => {
+      if (item.start - cursor >= MIN_SLOT_MINUTES) gapSegments.push({ start: cursor, end: item.start });
+      cursor = Math.max(cursor, item.end);
+    });
+    if (rangeEnd - cursor >= MIN_SLOT_MINUTES) gapSegments.push({ start: cursor, end: rangeEnd });
+  }
+  const GAP_ACTION_MIN_HEIGHT = 30;
+
+  // 工具栏“上课/课间”：在可视范围内的第一个空档插入，而不是永远追加到末尾。
+  // 可视范围内没有空档、或空档短于默认时长时只提示，不插入。
+  const [slotNotice, setSlotNotice] = useState('');
+  useEffect(() => {
+    if (!slotNotice) return undefined;
+    const timer = setTimeout(() => setSlotNotice(''), 2600);
+    return () => clearTimeout(timer);
+  }, [slotNotice]);
+
+  const addSlotInView = (type) => {
+    const el = scrollRef.current;
+    const viewTop = el ? el.scrollTop : 0;
+    const viewBottom = el ? viewTop + el.clientHeight : canvasHeight;
+    const viewStart = rangeStart + viewTop / ppm;
+    const viewEnd = rangeStart + viewBottom / ppm;
+    const gap = gapSegments.find((segment) => segment.end > viewStart && segment.start < viewEnd);
+    if (!gap) {
+      setSlotNotice('可视范围内没有空余时间，无法添加');
+      return;
+    }
+    const start = Math.ceil(Math.max(gap.start, viewStart));
+    if (onInsertSlot(type, start, gap.end, true)) setSlotNotice('');
+    else setSlotNotice('空余时间不足默认时长，无法添加');
+  };
 
   // 放缩后按锚点恢复滚动位置
   useLayoutEffect(() => {
@@ -337,7 +383,8 @@ function TimelineView({ cards, groupName, onAddClass, onAddBreak, onAddDivider, 
     event.preventDefault();
     event.stopPropagation();
     const baseMinutes = edge === 'start' ? item.start : item.end;
-    const adjacent = findAdjacentPartner(item, edge);
+    // 关闭吸附时不做相邻联动：只拖动被抓住的那一段
+    const adjacent = snapEnabled ? findAdjacentPartner(item, edge) : null;
     const partner = adjacent
       ? {
         id: adjacent.card.id,
@@ -537,7 +584,7 @@ function TimelineView({ cards, groupName, onAddClass, onAddBreak, onAddDivider, 
       if (shift) {
         // 上边界：与上一时间段共享边界时，其结束时间跟随移动；
         // 两个方向均可移动，仅受伙伴开始时间 + 最小时长限制（与拖拽一致）
-        const adjacent = findAdjacentPartner(item, 'start');
+        const adjacent = snapEnabled ? findAdjacentPartner(item, 'start') : null;
         const lower = adjacent ? timeToMinutes(adjacent.card.start) + MIN_SLOT_MINUTES : 0;
         const value = Math.min(Math.max(snapMinutes(item.start + delta), lower), item.end - MIN_SLOT_MINUTES);
         if (value === item.start) return;
@@ -553,7 +600,7 @@ function TimelineView({ cards, groupName, onAddClass, onAddBreak, onAddDivider, 
       if (ctrl) {
         // 下边界：与下一时间段共享边界时，其开始时间跟随移动；
         // 两个方向均可移动，仅受伙伴结束时间 - 最小时长限制（与拖拽一致）
-        const adjacent = findAdjacentPartner(item, 'end');
+        const adjacent = snapEnabled ? findAdjacentPartner(item, 'end') : null;
         const upper = adjacent ? timeToMinutes(adjacent.card.end) - MIN_SLOT_MINUTES : DAY_MAX_MINUTES;
         const value = Math.max(Math.min(snapMinutes(item.end + delta), upper), item.start + MIN_SLOT_MINUTES);
         if (value === item.end) return;
@@ -581,7 +628,7 @@ function TimelineView({ cards, groupName, onAddClass, onAddBreak, onAddDivider, 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId, draft, cards]);
+  }, [selectedId, draft, cards, snapEnabled]);
 
   // ===== 点击内联编辑 =====
   const selectedCard = selectedId ? cards.find((card) => card.id === selectedId) : null;
@@ -687,9 +734,19 @@ function TimelineView({ cards, groupName, onAddClass, onAddBreak, onAddDivider, 
       <div className="timeline-toolbar">
         <span className="timeline-title">时间线</span>
         {groupName && <span className="timeline-group">{groupName}</span>}
-        <Button size="small" appearance="primary" onClick={onAddClass}>上课</Button>
-        <Button size="small" onClick={onAddBreak}>课间</Button>
+        <Button size="small" appearance="primary" onClick={() => addSlotInView('class')}>上课</Button>
+        <Button size="small" onClick={() => addSlotInView('break')}>课间</Button>
         <Button size="small" onClick={onAddDivider}>分割线</Button>
+        {slotNotice && <span className="timeline-add-notice">{slotNotice}</span>}
+        <ToggleButton
+          className="timeline-snap-toggle"
+          size="small"
+          checked={snapEnabled}
+          title="开启后拖动相邻两段共用边界时一起移动；关闭后按鼠标位置只移动上方或下方那一段"
+          onClick={() => setSnapEnabled(!snapEnabled)}
+        >
+          吸附
+        </ToggleButton>
         <span className="timeline-zoom">
           <button type="button" className="timeline-zoom-btn" title="缩小（-）" onClick={() => zoomBy(1 / 1.15)}>−</button>
           <button
@@ -706,13 +763,44 @@ function TimelineView({ cards, groupName, onAddClass, onAddBreak, onAddDivider, 
           <span className="timeline-hint">{invalidCount} 个时间段时间无效，未在时间线中显示</span>
         )}
       </div>
-      <p className="timeline-tip">拖动方块中间可整体移动，拖动上/下边缘修改时间；两个时间段相邻时，拖动共用边界会一起移动；灰色横线为分割线，上下拖动调整时间、点击编辑；点击方块后按 ↑/↓ 整体平移 5 分钟、Shift+↑/↓ 调整开始时间、Ctrl+↑/↓ 调整结束时间（分割线仅支持 ↑/↓）；Ctrl + 滚轮（或 +/- 键）纵向放缩。</p>
+      <p className="timeline-tip">拖动方块中间可整体移动，拖动上/下边缘修改时间；开启“吸附”时相邻时间段拖动共用边界会一起移动，关闭后按鼠标位置只移动上方或下方那一段；工具栏“上课 / 课间”会在可视范围（当前滚动位置）内的空档插入，空档不足默认时长时会提示无法添加；也可直接在空档里点击“+ 上课 / + 课间”就地插入；灰色横线为分割线，上下拖动调整时间、点击编辑；点击方块后按 ↑/↓ 整体平移 5 分钟、Shift+↑/↓ 调整开始时间、Ctrl+↑/↓ 调整结束时间（分割线仅支持 ↑/↓）；Ctrl + 滚轮（或 +/- 键）纵向放缩。</p>
       <div className={`timeline-scroll${drag ? ' dragging' : ''}`} ref={scrollRef}>
         {validItems.length === 0 && validDividers.length === 0 ? (
           <div className="empty">暂无可显示的时间段，点击上方“上课 / 课间 / 分割线”添加。</div>
         ) : (
           <div className="timeline-canvas" style={{ height: `${canvasHeight}px` }}>
             {ticks}
+            {/* 空档插入入口：显示范围内的空闲时间可就地添加上课/课间 */}
+            {gapSegments.map((gap) => {
+              const height = (gap.end - gap.start) * ppm;
+              if (height < GAP_ACTION_MIN_HEIGHT) return null;
+              return (
+                <div
+                  key={`gap-${gap.start}-${gap.end}`}
+                  className="timeline-gap"
+                  style={{ top: `${(gap.start - rangeStart) * ppm}px`, height: `${height}px` }}
+                >
+                  <div className="timeline-gap-actions">
+                    <button
+                      type="button"
+                      className="timeline-gap-btn"
+                      title={`在 ${minutesToTimeText(gap.start)} 处新增上课时间段`}
+                      onClick={() => onInsertSlot('class', gap.start, gap.end)}
+                    >
+                      + 上课
+                    </button>
+                    <button
+                      type="button"
+                      className="timeline-gap-btn"
+                      title={`在 ${minutesToTimeText(gap.start)} 处新增课间时间段`}
+                      onClick={() => onInsertSlot('break', gap.start, gap.end)}
+                    >
+                      + 课间
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
             {validItems.map((item) => {
               const top = (item.start - rangeStart) * ppm;
               const height = (item.end - item.start) * ppm;
@@ -954,6 +1042,27 @@ export default function TimetablePage({
     }
   };
 
+  // 在时间线空档处就地插入上课/课间：开始时间取空档起点、时长取左侧默认值，
+  // 结束时间钳制在空档内，避免压到相邻时间段；strict 时要求空档足够容纳默认时长
+  const insertSlot = (type, startMinutes, limitMinutes, strict) => {
+    const duration = type === 'class'
+      ? parseDurationMinutes(classMinutes, 40)
+      : parseDurationMinutes(breakMinutes, 10);
+    const maxEnd = Math.min(limitMinutes ?? DAY_MAX_MINUTES, DAY_MAX_MINUTES);
+    if (strict && maxEnd - startMinutes < duration) return false;
+    const endMinutes = Math.min(startMinutes + duration, maxEnd);
+    if (endMinutes - startMinutes < MIN_SLOT_MINUTES) return false;
+    const newCard = {
+      id: createCardId(),
+      type,
+      start: minutesToTimeText(startMinutes),
+      end: minutesToTimeText(endMinutes),
+      name: type === 'break' ? '课间' : '',
+    };
+    onCardsChange(sortCardsByTime([...cards, newCard]));
+    return true;
+  };
+
   // 时间段列表已改为按开始时间自动排序，不再提供手动拖拽排序
 
   // 与旧版 applyTimetableLayout 相同的宽度钳制
@@ -1092,9 +1201,8 @@ export default function TimetablePage({
                 <TimelineView
                   cards={cards}
                   groupName={activeName}
-                  onAddClass={() => addSlot('class')}
-                  onAddBreak={() => addSlot('break')}
                   onAddDivider={() => addSlot('divider')}
+                  onInsertSlot={insertSlot}
                   onChangeCard={updateCard}
                   onPatchCards={patchCards}
                   onRemoveCard={removeCard}

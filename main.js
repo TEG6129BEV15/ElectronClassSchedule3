@@ -194,12 +194,11 @@ const createWindow = () => {
     win.loadFile('index.html')
     // 用 on 而不是 once：保存设置/配置后主界面会 win.reload()，
     // reload 是一次全新的页面加载，必须重新下发这三项状态，
-    // 否则“显示次日课程”等开关在设置变更后会静默失效
+    // 否则“课上计时”等开关在设置变更后会静默失效
     win.webContents.on('did-finish-load', () => {
         win.setIgnoreMouseEvents(true, { forward: true });
         win.webContents.send('ClassCountdown', store.get('isDuringClassCountdown', true))
         win.webContents.send('ClassHidden', store.get('isDuringClassHidden', false))
-        win.webContents.send('NextDayAfterSchool', store.get('showNextDayAfterSchool', false))
     })
     // 主进程心跳：主进程的 setInterval 不受渲染进程节流/挂起影响，
     // 且 IPC 消息即使在渲染进程定时器被节流时也会立即派发，
@@ -783,7 +782,7 @@ ipcMain.on('open-plugins-folder', async () => {
 
 // ===== 安全设置：独立密码保护 =====
 // 开启后：打开“软件设置 / 课表配置编辑器”需要验证密码；托盘菜单里的程序控制项
-// （退出、重启、上课隐藏、窗口置顶、课上计时、显示次日课程）也要先验证。
+// （退出、重启、上课隐藏、窗口置顶、课上计时）也要先验证。
 // 密码不写入 settings.js：加盐 scrypt 哈希后用系统级加密（Electron safeStorage，
 // Windows 下即 DPAPI，绑定当前系统用户）整体加密，保存到用户数据目录下的密钥文件，
 // 删除该文件即可重置为无密码状态（忘记密码时的兜底）。
@@ -799,7 +798,6 @@ const SECURITY_MODULES = [
     { id: 'hidden', label: '上课隐藏', group: 'tray' },
     { id: 'ontop', label: '窗口置顶', group: 'tray' },
     { id: 'countdown', label: '课上计时', group: 'tray' },
-    { id: 'nextday', label: '显示次日课程', group: 'tray' },
 ];
 const SECURITY_MODULE_IDS = new Set(SECURITY_MODULES.map((item) => item.id));
 
@@ -956,6 +954,10 @@ function promptSecurityPassword(reason, options) {
             frame: false,
             transparent: true,
             backgroundColor: '#00000000',
+            // 与托盘菜单一致：Win11 会给无边框窗口加 DWM 圆角与系统投影，
+            // 透明窗口上表现为一圈灰色边框（且该边框无法点击穿透），关闭后由页面自绘
+            roundedCorners: false,
+            hasShadow: false,
             resizable: false,
             minimizable: false,
             maximizable: false,
@@ -1894,9 +1896,9 @@ function createTrayMenu() {
 
 // ===== 自绘托盘菜单（独立的透明无边框窗口） =====
 const TRAY_MENU_WIDTH = 248;
-// 菜单四周预留的透明边距：容纳菜单投影，避免阴影被窗口边界硬切；
-// 同时让 CSS 圆角完全落在窗口内部，配合 roundedCorners:false 消除 Win11 的 DWM 方角残影
-const TRAY_MENU_SHADOW_MARGIN = 18;
+// 窗口与菜单等大（不再为投影预留透明边距）：透明边距同属窗口，会吞掉边框位置的点击，
+// 表现为菜单四周一圈点不穿的灰边。圆角由 CSS 自绘，配合 roundedCorners:false 消除 Win11 的 DWM 方角残影
+const TRAY_MENU_SHADOW_MARGIN = 0;
 const TRAY_MENU_WINDOW_WIDTH = TRAY_MENU_WIDTH + TRAY_MENU_SHADOW_MARGIN * 2;
 let trayMenuWin = undefined;
 let trayMenuReady = false;
@@ -1919,7 +1921,6 @@ function buildTrayMenuModel() {
         { id: 'countdown', label: '课上计时', type: 'checkbox', checked: store.get('isDuringClassCountdown', true) },
         { id: 'ontop', label: '窗口置顶', type: 'checkbox', checked: store.get('isWindowAlwaysOnTop', true) },
         { id: 'hidden', label: '上课隐藏', type: 'checkbox', checked: store.get('isDuringClassHidden', false) },
-        { id: 'nextday', label: '显示次日课程（测试）', type: 'checkbox', checked: store.get('showNextDayAfterSchool', false) },
         { type: 'separator' },
         { id: 'editor', label: '课表配置编辑器', icon: iconUrl('editor.png') },
         { id: 'settings', label: '软件设置', icon: iconUrl('setting.png') },
@@ -2065,12 +2066,6 @@ function executeTrayAction(id, unlocked = false) {
             const checked = !store.get('isDuringClassHidden', false);
             store.set('isDuringClassHidden', checked);
             win.webContents.send('ClassHidden', checked);
-            return true;
-        }
-        case 'nextday': {
-            const checked = !store.get('showNextDayAfterSchool', false);
-            store.set('showNextDayAfterSchool', checked);
-            win.webContents.send('NextDayAfterSchool', checked);
             return true;
         }
         case 'editor':
@@ -2864,13 +2859,106 @@ ipcMain.on('dialog', (e, arg) => {
 
 })
 
-ipcMain.handle('read-config-file', async () => {
-    const configPath = path.join(__dirname, 'js', 'scheduleConfig.js');
-    // 去除 BOM：个别编辑器保存的配置文件带 BOM 时，new Function 会直接抛语法错误
-    const code = fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '');
+// ===== 课表配置文件夹 =====
+// 课表配置统一放在 js/scheduleConfig/ 下，可放多个 .js 课表文件；
+// 当前生效的文件名记录在 electron-store（activeScheduleConfigFile），
+// 由课表配置编辑器切换与重命名。
+const SCHEDULE_CONFIG_DIR = path.join(__dirname, 'js', 'scheduleConfig');
+const DEFAULT_SCHEDULE_CONFIG_FILE = 'scheduleConfig.js';
+
+function ensureScheduleConfigDir() {
+    if (!fs.existsSync(SCHEDULE_CONFIG_DIR)) fs.mkdirSync(SCHEDULE_CONFIG_DIR, { recursive: true });
+}
+
+// 目录内的课表文件列表（仅 .js，按名称排序）
+function listScheduleConfigFiles() {
+    ensureScheduleConfigDir();
+    return fs.readdirSync(SCHEDULE_CONFIG_DIR)
+        .filter((name) => /\.js$/i.test(name))
+        .filter((name) => {
+            try { return fs.statSync(path.join(SCHEDULE_CONFIG_DIR, name)).isFile(); }
+            catch (error) { return false; }
+        })
+        .sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+}
+
+// 当前生效的课表文件：指针失效（文件被手动删除/改名）时回退到默认文件名或目录中第一个
+function getActiveScheduleConfigFile() {
+    const files = listScheduleConfigFiles();
+    const saved = String(store.get('activeScheduleConfigFile', '') || '');
+    if (saved && files.includes(saved)) return saved;
+    const fallback = files.includes(DEFAULT_SCHEDULE_CONFIG_FILE)
+        ? DEFAULT_SCHEDULE_CONFIG_FILE
+        : (files[0] || DEFAULT_SCHEDULE_CONFIG_FILE);
+    if (saved !== fallback) store.set('activeScheduleConfigFile', fallback);
+    return fallback;
+}
+
+function scheduleConfigFilePath(file) {
+    return path.join(SCHEDULE_CONFIG_DIR, file || getActiveScheduleConfigFile());
+}
+
+// 读取并解析课表 js 文件；去除 BOM：个别编辑器保存的配置文件带 BOM 时，new Function 会直接抛语法错误
+function readScheduleConfigObject(file) {
+    const code = fs.readFileSync(scheduleConfigFilePath(file), 'utf8').replace(/^\uFEFF/, '');
     const reader = new Function(`${code}; return { _scheduleConfig, scheduleConfig };`);
     const result = reader();
     return result && result._scheduleConfig ? result._scheduleConfig : result && result.scheduleConfig ? result.scheduleConfig : {};
+}
+
+ipcMain.handle('read-config-file', async () => readScheduleConfigObject())
+
+// 课表文件列表 + 当前生效文件（配置编辑器顶部选择器使用）
+ipcMain.handle('list-schedule-config-files', async () => ({
+    active: getActiveScheduleConfigFile(),
+    files: listScheduleConfigFiles(),
+}))
+
+// 切换当前生效的课表文件：先校验文件可解析，落盘指针后重载主窗口
+ipcMain.handle('set-active-schedule-config-file', async (event, file) => {
+    const name = String(file || '');
+    if (!listScheduleConfigFiles().includes(name)) throw new Error('课表文件不存在');
+    let config = null;
+    try {
+        config = readScheduleConfigObject(name);
+    } catch (error) {
+        throw new Error(`该课表文件无法解析：${error.message || '语法错误'}`);
+    }
+    if (!config || !Array.isArray(config.daily_class)) {
+        throw new Error('该课表文件无法解析：缺少 daily_class');
+    }
+    store.set('activeScheduleConfigFile', name);
+    reloadMainWindow();
+    return name;
+})
+
+// 重命名课表文件（自动补 .js；重命名的是当前生效文件时同步更新指针并重载主窗口）
+ipcMain.handle('rename-schedule-config-file', async (event, from, to) => {
+    const source = String(from || '');
+    const files = listScheduleConfigFiles();
+    if (!files.includes(source)) throw new Error('课表文件不存在');
+    // 扩展名固定由程序补全：忽略传入的 .js，避免出现 xxx.js.js
+    let next = String(to || '').trim().replace(/\.js$/i, '').trim();
+    if (!next) throw new Error('文件名不能为空');
+    next += '.js';
+    if (/[\\/:*?"<>|]/.test(next)) throw new Error('文件名不能包含 \\ / : * ? " < > |');
+    if (next === source) return next;
+    if (files.includes(next)) throw new Error('同名课表文件已存在');
+    const wasActive = getActiveScheduleConfigFile() === source;
+    try {
+        fs.renameSync(scheduleConfigFilePath(source), scheduleConfigFilePath(next));
+    } catch (error) {
+        // 开启文件保护后安装目录带 Deny DELETE ACE，改名会被系统拦截
+        if (error.code === 'EPERM' || error.code === 'EACCES') {
+            throw new Error('重命名被文件保护拦截，请先在“软件设置 → 安全”中关闭文件保护');
+        }
+        throw error;
+    }
+    if (wasActive) {
+        store.set('activeScheduleConfigFile', next);
+        reloadMainWindow();
+    }
+    return next;
 })
 
 ipcMain.handle('read-settings-file', async () => {
@@ -2886,7 +2974,7 @@ ipcMain.handle('import-config-file', async () => {
         title: '导入课表配置',
         properties: ['openFile'],
         filters: [
-            { name: 'scheduleConfig.js', extensions: ['js'] },
+            { name: '课表配置文件', extensions: ['js'] },
             { name: 'JavaScript 文件', extensions: ['js'] }
         ]
     });
@@ -2979,7 +3067,7 @@ ipcMain.handle('export-cses-file', async (event, cses) => {
 })
 
 ipcMain.handle('save-config-file', async (event, config) => {
-    const configPath = path.join(__dirname, 'js', 'scheduleConfig.js');
+    const configPath = scheduleConfigFilePath();
     const formatted = `const _scheduleConfig = ${JSON.stringify(config, null, 4)}\n\nvar scheduleConfig = JSON.parse(JSON.stringify(_scheduleConfig))\n`;
     fs.writeFileSync(configPath, formatted, 'utf8');
     const sourceWindow = BrowserWindow.fromWebContents(event.sender);

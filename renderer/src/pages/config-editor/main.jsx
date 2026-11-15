@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, Input } from '@fluentui/react-components';
+import { Button, Input, Select } from '@fluentui/react-components';
 import { AppTheme } from '../../common/theme.jsx';
 import { useThemePack } from '../../common/themePack.js';
 import TitleBar from '../../common/TitleBar.jsx';
@@ -79,6 +79,10 @@ function ConfigEditorApp() {
   const [nameModal, setNameModal] = useState(null);
   // “导入”来源选择弹窗
   const [importModalOpen, setImportModalOpen] = useState(false);
+  // 课表文件：js/scheduleConfig/ 下的多个 .js 文件，可切换当前生效文件
+  const [scheduleFileState, setScheduleFileState] = useState({ files: [], active: '' });
+  // 重命名课表文件弹窗：{ value, error }
+  const [fileModal, setFileModal] = useState(null);
   // 保存按钮的临时状态提示：保存成功后按钮文字短暂变为“已保存”，不弹窗、不退出编辑器
   const [saveState, setSaveState] = useState('idle'); // 'idle' | 'saving' | 'saved'
   const saveStateTimerRef = useRef(null);
@@ -92,6 +96,19 @@ function ConfigEditorApp() {
     });
   }, []);
   const modalInputRef = useRef(null);
+
+  // 读取 js/scheduleConfig/ 下的课表文件列表与当前生效文件
+  const refreshScheduleFiles = useCallback(() => ipcRenderer.invoke('list-schedule-config-files')
+    .then((data) => {
+      const files = Array.isArray(data?.files) ? data.files : [];
+      const active = String(data?.active || files[0] || '');
+      setScheduleFileState({ files, active });
+      return active;
+    })
+    .catch((error) => {
+      console.error(error);
+      return '';
+    }), []);
 
   const groupNames = useMemo(
     () => (config && config.timetable ? Object.keys(config.timetable) : []),
@@ -295,7 +312,7 @@ function ConfigEditorApp() {
       try {
         const converted = csesToConfig(cses, configRef.current);
         initFromConfig(converted);
-        alert('已从 CSES 文件导入，请在“时间表/课表”页面核对后点击“保存到 scheduleConfig.js”生效。');
+        alert('已从 CSES 文件导入，请在“时间表/课表”页面核对后点击“保存”生效。');
       } catch (error) {
         console.error(error);
         alert(`CSES 导入失败：${error.message || '文件格式无效'}`);
@@ -330,11 +347,62 @@ function ConfigEditorApp() {
   };
 
   const reloadConfig = () => {
+    refreshScheduleFiles();
     ipcRenderer.invoke('read-config-file').then((data) => {
       initFromConfig(data);
     }).catch((error) => {
       console.error(error);
     });
+  };
+
+  // 切换当前课表文件：主进程落盘指针并重载主窗口，编辑器重新载入该文件内容
+  const switchScheduleFile = (event) => {
+    const file = event.target.value;
+    const active = scheduleFileState.active;
+    if (!file || file === active) return;
+    if (!window.confirm(`切换到「${file}」会重新载入该文件的课表，当前未保存的修改将丢失，是否继续？`)) {
+      event.target.value = active;
+      return;
+    }
+    ipcRenderer.invoke('set-active-schedule-config-file', file)
+      .then(() => Promise.all([refreshScheduleFiles(), ipcRenderer.invoke('read-config-file')]))
+      .then(([, data]) => initFromConfig(data))
+      .catch((error) => {
+        console.error(error);
+        alert(`切换课表文件失败：${error.message || '未知错误'}`);
+        refreshScheduleFiles();
+      });
+  };
+
+  const openRenameFileModal = () => {
+    if (!scheduleFileState.active) return;
+    // 扩展名固定为 .js，输入框只允许修改文件名本身
+    setFileModal({ value: scheduleFileState.active.replace(/\.js$/i, ''), error: '' });
+  };
+
+  // 重命名当前课表文件：只改文件名，内容不动，因此不重新载入草稿
+  const confirmRenameFileModal = () => {
+    const active = scheduleFileState.active;
+    if (!fileModal || !active) return;
+    const name = String(fileModal.value || '').replace(/\.js$/i, '').trim();
+    if (!name) {
+      setFileModal({ ...fileModal, error: '文件名不能为空' });
+      return;
+    }
+    ipcRenderer.invoke('rename-schedule-config-file', active, name)
+      .then((next) => {
+        setFileModal(null);
+        setScheduleFileState((prev) => ({
+          files: prev.files
+            .map((name) => (name === active ? next : name))
+            .sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')),
+          active: next,
+        }));
+      })
+      .catch((error) => {
+        console.error(error);
+        setFileModal((prev) => (prev ? { ...prev, error: error.message || '重命名失败' } : prev));
+      });
   };
 
   const importConfig = () => {
@@ -364,7 +432,7 @@ function ConfigEditorApp() {
       }
       const merged = mergeImportedTimetable(configRef.current, parsed);
       initFromConfig(merged);
-      alert(`已导入：${parsed.summary}。\n请在“时间表 / 课表”页面核对后点击“保存到 scheduleConfig.js”生效。`);
+      alert(`已导入：${parsed.summary}。\n请在“时间表 / 课表”页面核对后点击“保存”生效。`);
     }).catch((error) => {
       console.error(error);
       alert(`导入失败：${error.message || '读取文件失败'}`);
@@ -423,6 +491,7 @@ function ConfigEditorApp() {
     Promise.all([
       ipcRenderer.invoke('read-config-file'),
       ipcRenderer.invoke('read-settings-file').catch(() => null),
+      refreshScheduleFiles(),
     ]).then(([data, settingsData]) => {
       settingsRef.current = settingsData;
       initFromConfig(data);
@@ -485,6 +554,20 @@ function ConfigEditorApp() {
 
         <div className="shell-body">
           <div className="toolbar-sticky">
+            <label className="schedule-file-field">
+              <span>课表文件</span>
+              <Select
+                aria-label="课表文件"
+                value={scheduleFileState.active}
+                onChange={switchScheduleFile}
+                disabled={scheduleFileState.files.length === 0}
+              >
+                {scheduleFileState.files.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </Select>
+            </label>
+            <Button onClick={openRenameFileModal} disabled={!scheduleFileState.active}>重命名</Button>
             <Button onClick={reloadConfig}>刷新配置</Button>
             <Button onClick={() => setImportModalOpen(true)}>导入</Button>
             <Button onClick={exportToCses}>导出为 CSES</Button>
@@ -494,7 +577,7 @@ function ConfigEditorApp() {
               disabled={saveState === 'saving'}
               onClick={saveConfig}
             >
-              {saveState === 'saved' ? '已保存' : saveState === 'saving' ? '保存中…' : '保存到 scheduleConfig.js'}
+              {saveState === 'saved' ? '已保存' : saveState === 'saving' ? '保存中…' : `保存到 ${scheduleFileState.active || '课表文件'}`}
             </Button>
           </div>
           <div className="shell-scroll">
@@ -550,7 +633,7 @@ function ConfigEditorApp() {
                 onClick={() => { setImportModalOpen(false); importConfig(); }}
               >
                 <strong>从 Class Schedule 导入</strong>
-                <span>导入其他 Class Schedule 实例的 scheduleConfig.js 课表配置文件。</span>
+                <span>导入其他 Class Schedule 实例的课表 js 配置文件。</span>
               </button>
               <button
                 type="button"
@@ -609,6 +692,45 @@ function ConfigEditorApp() {
             <div className="ce-modal-actions">
               <Button onClick={closeNameModal}>取消</Button>
               <Button className="win-primary" appearance="primary" onClick={confirmNameModal}>确定</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {fileModal && (
+        <div
+          className="ce-modal-overlay"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setFileModal(null); }}
+        >
+          <div
+            className="ce-modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setFileModal(null);
+              } else if (event.key === 'Enter') {
+                event.preventDefault();
+                confirmRenameFileModal();
+              }
+            }}
+          >
+            <h3 className="ce-modal-title">重命名课表文件</h3>
+            <div className="field">
+              <label htmlFor="ceScheduleFileName">文件名</label>
+              <Input
+                id="ceScheduleFileName"
+                autoFocus
+                contentAfter=".js"
+                value={fileModal.value}
+                onChange={(event) => setFileModal({ ...fileModal, value: event.target.value.replace(/\.js$/i, ''), error: '' })}
+              />
+            </div>
+            <div className="ce-modal-error" aria-live="polite">{fileModal.error}</div>
+            <div className="ce-modal-actions">
+              <Button onClick={() => setFileModal(null)}>取消</Button>
+              <Button className="win-primary" appearance="primary" onClick={confirmRenameFileModal}>确定</Button>
             </div>
           </div>
         </div>

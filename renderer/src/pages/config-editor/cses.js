@@ -110,8 +110,14 @@ export function configToCses(config) {
       classSlots.forEach((slot) => {
         const raw = classList[slot.index];
         let key = '';
-        if (Array.isArray(raw)) key = stripWeekLabel(raw[weekIndex]);
-        else if (weekIndex === 0) key = stripWeekLabel(raw);
+        if (Array.isArray(raw)) {
+          // 轮换槽位按周取项；数组比当天最大轮换周数短时，与运行时的取模规则保持一致
+          key = raw.length ? stripWeekLabel(raw[weekIndex % raw.length]) : '';
+        } else {
+          // 固定课程不参与轮换，每一周都要导出。原实现只在第 1 周导出，
+          // 导致双周轮换的偶数周只剩参与轮换的那一节课
+          key = stripWeekLabel(raw);
+        }
         if (!key) return;
         addSubjectByKey(key);
         items.push({

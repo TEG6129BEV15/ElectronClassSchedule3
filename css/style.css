@@ -478,7 +478,20 @@ body.position-switching .miniCountdown {
 
 .countdownContainer {
     position: absolute;
-    transition: all 2s;
+    /* 只过渡位移；宽度/字号必须即时生效，否则定位测量会取到过渡中的旧宽度，
+       放大倒计时字号后三角形与悬浮框会永久错位。
+       时长控制在换课滑动的可感知范围内：2s 太拖沓，切换课程后气泡长时间滞后于高亮格 */
+    transition: left .34s cubic-bezier(.22,.61,.36,1), top .34s cubic-bezier(.22,.61,.36,1);
+}
+
+/* 布局/字号/行宽变化引起的重定位：本次直接瞬移，不播过渡 */
+.countdownContainer.noTransition {
+    transition: none;
+}
+
+/* 该课表实例显示次日课表时，当天的倒计时浮层不再出现（其他实例不受影响） */
+.nextDaySchedule .countdownContainer {
+    display: none !important;
 }
 
 .triangle {
@@ -499,14 +512,14 @@ body.position-switching .miniCountdown {
     border-radius: var(--global-border-radius);
     padding: var(--countdown-bg-padding);
     font-size: var(--countdown-font-size);
-    transition: all 2s;
+    transition: background-color .18s ease, border-radius .18s ease;
 }
 
 .currentClass {
     color: var(--col-current);
     display: inline;
     font-family: var(--font-bold);
-    transition: all 2s;
+    transition: color .18s ease;
     font-weight: bold;
 }
 

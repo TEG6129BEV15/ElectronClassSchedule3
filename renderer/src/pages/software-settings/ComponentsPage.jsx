@@ -122,6 +122,7 @@ export function mapComponentInRows(rows, id, updater) {
 function buildNewComponent(type, settings, pluginDefs) {
   const component = { id: createComponentId(type), type, options: {} };
   if (type === 'week') component.options = { display: true };
+  if (type === 'schedule') component.options = { nextDay: 'afterSchool' };
   if (type === 'countdown') component.options = { mode: 'date', target: '', start: '', showProgress: true };
   if (type === 'time') component.options = { source: 'offset' };
   if (type === 'weather') component.options = { city: '' };
@@ -671,13 +672,25 @@ function ComponentEditorFields({ component, onOption, pluginSchema, containerCon
   }
   if (component.type === 'schedule') {
     return (
-      <label className="checkbox-row">
-        <Checkbox
-          checked={options.showProgress !== false}
-          onChange={(event, data) => onOption('showProgress', data.checked === true)}
-        />
-        <span>显示倒计时进度条（上课/课间时间段进度）</span>
-      </label>
+      <div className="field">
+        <label className="checkbox-row" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Checkbox
+            checked={options.showProgress !== false}
+            onChange={(event, data) => onOption('showProgress', data.checked === true)}
+          />
+          <span>显示倒计时进度条（上课/课间时间段进度）</span>
+        </label>
+        <label>次日课表</label>
+        <Select
+          value={options.nextDay || 'afterSchool'}
+          onChange={(event) => onOption('nextDay', event.target.value)}
+        >
+          <option value="always">始终显示</option>
+          <option value="afterSchool">放学后显示</option>
+          <option value="never">不显示</option>
+        </Select>
+        <span className="field-help">每个课表组件独立设置</span>
+      </div>
     );
   }
   if (component.type === 'week') {

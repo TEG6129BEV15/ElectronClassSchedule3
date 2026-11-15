@@ -101,9 +101,19 @@ function cssValueToDraft(spec, rawValue) {
 
 // 把输入框草稿转回 CSS 值；含非法数字时返回 null
 function draftToCssValue(spec, draft) {
-  const tokens = String(draft ?? '').trim().split(/\s+/).filter(Boolean);
+  const raw = String(draft ?? '');
+  const tokens = raw.trim().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return '';
   if (spec.unit === 'px') {
+    // 双框（上下 / 左右）的草稿带空格时按两个槽位解析，空槽位按 0 补全：
+    // 否则清空其中一框后，残留的单个数字会被当成“四周同值”
+    if (spec.kind === 'pair' && /\s/.test(raw)) {
+      const [topRaw = '', rightRaw = ''] = raw.split(/\s+/);
+      const top = topRaw.trim() || '0';
+      const right = rightRaw.trim() || '0';
+      if (!NUMBER_RE.test(top) || !NUMBER_RE.test(right)) return null;
+      return `${top}px ${right}px`;
+    }
     if (!tokens.every((token) => NUMBER_RE.test(token))) return null;
     return tokens.map((token) => `${token}px`).join(' ');
   }
@@ -208,10 +218,17 @@ function CssVarField({ spec, value, onChange }) {
     );
   }
   if (spec.kind === 'pair') {
-    const parts = String(value ?? '').trim().split(/\s+/).filter(Boolean);
-    const first = parts[0] ?? '';
-    const second = parts[1] ?? '';
-    const join = (a, b) => [a, b].map((item) => item.trim()).filter(Boolean).join(' ');
+    // 草稿固定为“上下 左右”两个槽位，空槽位必须保留占位（" 14"），
+    // 否则清空第一框后左右值会被解析到第一框，表现为“先删第二个框”
+    const raw = String(value ?? '');
+    const slots = raw.trim() === '' ? ['', ''] : raw.split(/\s+/);
+    const first = slots[0] ?? '';
+    const second = slots[1] ?? '';
+    const join = (a, b) => {
+      const top = a.trim();
+      const right = b.trim();
+      return top === '' && right === '' ? '' : `${top} ${right}`;
+    };
     return (
       <div className="field pair-field">
         <label>{spec.label}</label>

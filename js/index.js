@@ -128,27 +128,23 @@ async function loadScheduleConfig() {
     const fallbackSettings = JSON.parse(JSON.stringify(settings));
 
     try {
-        const [configResponse, settingsResponse] = await Promise.all([
-            fetch('js/scheduleConfig.js?_=' + Date.now(), { cache: 'no-store' }),
-            fetch('js/settings.js?_=' + Date.now(), { cache: 'no-store' })
+        // 课表配置从主进程读取：js/scheduleConfig/ 下可放多个课表文件，
+        // 当前生效的文件由课表配置编辑器选择（指针存于主进程），渲染层无需关心文件名
+        const { ipcRenderer } = require('electron');
+        const [loaded, loadedSettings] = await Promise.all([
+            ipcRenderer.invoke('read-config-file'),
+            ipcRenderer.invoke('read-settings-file')
         ]);
-        const [configCode, settingsCode] = await Promise.all([
-            configResponse.text(),
-            settingsResponse.text()
-        ]);
-        const result = new Function(`${configCode}; ${settingsCode}; return { _scheduleConfig, scheduleConfig, _settings, settings };`)();
-        const loaded = result && (result.scheduleConfig || result._scheduleConfig || fallbackConfig);
-        const loadedSettings = result && (result.settings || result._settings || fallbackSettings);
         if (!loaded || !Array.isArray(loaded.daily_class)) {
             throw new Error('Invalid config structure');
         }
         scheduleConfig = JSON.parse(JSON.stringify(loaded));
-        settings = JSON.parse(JSON.stringify(loadedSettings));
+        settings = JSON.parse(JSON.stringify(loadedSettings || fallbackSettings));
         window.scheduleConfig = scheduleConfig;
         window.settings = settings;
         return scheduleConfig;
     } catch (error) {
-        console.error('Failed to load scheduleConfig.js or settings.js, using fallback config:', error);
+        console.error('Failed to load schedule config or settings, using fallback config:', error);
         scheduleConfig = JSON.parse(JSON.stringify(fallbackConfig));
         settings = JSON.parse(JSON.stringify(fallbackSettings));
         window.scheduleConfig = scheduleConfig;
@@ -584,11 +580,10 @@ function getScheduleData() {
     const fusionSubject = fusion && (typeof fusion.target === 'string'
         ? fusion.target
         : currentSchedule[fusion.target]);
+    let fusionStartTime = null;
     let fusionEndTime = null;
-    const currentDayTimetable = dayConfig?.timetable && scheduleConfig.timetable?.[dayConfig.timetable];
-    if (typeof showNextDayAfterSchool !== 'undefined' && showNextDayAfterSchool && isTimetableFinished(currentDayTimetable, currentTime)) {
-        return getNextDayScheduleData();
-    }
+    // 融合结束课当天不存在（如单双周差异）时的兜底：最后出现的融合课的下课时间
+    let fusionLastClassEndTime = null;
     if (!dayConfig || !dayConfig.timetable || !scheduleConfig.timetable || !scheduleConfig.timetable[dayConfig.timetable]) {
         return {
             scheduleArray: currentSchedule.length ? currentSchedule : [''],
@@ -601,7 +596,9 @@ function getScheduleData() {
             },
             timetable: null,
             divider: [],
-            fusion: null
+            fusion: null,
+            // 当天所有时间段是否已结束，供各课表实例决定是否切换次日课表
+            isFinished: false
         };
     }
     const timetable = dayConfig.timetable;
@@ -646,6 +643,10 @@ function getScheduleData() {
             const subjectFullName = scheduleConfig.subject_name?.[subjectShortName] || subjectShortName || '未知课表';
             scheduleArray.push(subjectShortName);
             slotMap.push(classIndex);
+            if (fusion && scheduleArray.length - 1 === fusion.start) fusionStartTime = startTime;
+            if (fusion && scheduleArray.length - 1 >= fusion.start && scheduleArray.length - 1 <= fusion.end) {
+                fusionLastClassEndTime = endTime;
+            }
             if (fusion && scheduleArray.length - 1 === fusion.end) fusionEndTime = endTime;
 
             if (isClassCurrent(startTime, endTime, currentTime)) {
@@ -658,7 +659,16 @@ function getScheduleData() {
             }
         } else if (currentHighlight.index === null && isBreakTime(startTime, endTime, currentTime)) {
             const breakIndex = scheduleArray.length;
-            if (fusion && fusion.ignoreBreak && breakIndex > fusion.start && breakIndex <= fusion.end) return;
+            if (fusion && fusion.ignoreBreak && breakIndex > fusion.start && breakIndex <= fusion.end) {
+                // 融合区间内的课间被忽略：融合课程仍在进行，不能留空高亮
+                // （留空会让倒计时在原来课表的下课时间直接隐藏），
+                // 倒计时与进度统一由循环后的融合区间逻辑按整段区间计算。
+                currentHighlight.index = breakIndex - 1;
+                currentHighlight.type = 'current';
+                currentHighlight.isBreak = false;
+                currentHighlight.fullName = scheduleConfig.subject_name?.[fusionSubject] || fusionSubject || '';
+                return;
+            }
             // 课间进度：从课间开始到下一节课上课
             currentHighlight.progress = computeSlotProgress(startTime, endTime, currentTime);
             let highlighted = false;
@@ -692,17 +702,44 @@ function getScheduleData() {
             currentHighlight.fullName = currentSchedule[classIndex]; // 使用时间表中的描述
         }
     });
+    // 当前时刻不在任何上课/课间时间段内（未配置课间的午休空档、放学后等）时，
+    // 循环里没有任何分支命中，index 保持 null，渲染层会把所有课程当普通课程显示成白色。
+    // 这里按时间统计已经结束的课程数量，渲染层据此把这些课程标成灰色“已结束”；
+    // 上学前（还没结束任何一节）数量为 0，保持原样。
+    if (currentHighlight.index === null) {
+        let endedCount = 0;
+        Object.keys(filteredTimetable).forEach((timeRange) => {
+            if (timeRange.indexOf('-') === -1) return;
+            if (typeof filteredTimetable[timeRange] !== 'number') return;
+            const endSeconds = timeToSeconds(timeRange.split('-')[1]);
+            if (endSeconds <= timeToSeconds(currentTime)) endedCount += 1;
+        });
+        if (endedCount > 0) currentHighlight.endedCount = endedCount;
+    }
     if (fusion && currentHighlight.index !== null && currentHighlight.index >= fusion.start && currentHighlight.index <= fusion.end) {
         currentHighlight.displayIndex = fusion.start;
         if (!currentHighlight.isBreak) {
             currentHighlight.fullName = scheduleConfig.subject_name?.[fusionSubject] || fusionSubject || currentHighlight.fullName;
         }
-        if (fusion.ignoreBreak && currentHighlight.type === 'current' && fusionEndTime) {
-            currentHighlight.countdown = calculateCountdown(fusionEndTime, currentTime);
+        // 融合后统一计时：倒计时与进度条都按整段融合区间（起始课上课 → 结束课下课）
+        // 计算，避免进度条仍按单节课原始终止时间走满、或被忽略的课间把倒计时清空
+        const fusionSpanEnd = fusionEndTime || fusionLastClassEndTime;
+        if (fusion.ignoreBreak && currentHighlight.type === 'current' && fusionStartTime && fusionSpanEnd) {
+            currentHighlight.countdown = calculateCountdown(fusionSpanEnd, currentTime);
             currentHighlight.countdownText = formatCountdown(currentHighlight.countdown);
+            currentHighlight.progress = computeSlotProgress(fusionStartTime, fusionSpanEnd, currentTime);
         }
     }
-    return { scheduleArray, slotMap, currentHighlight, timetable, divider, fusion: fusion ? { ...fusion, subject: fusionSubject } : null };
+    return {
+        scheduleArray,
+        slotMap,
+        currentHighlight,
+        timetable,
+        divider,
+        fusion: fusion ? { ...fusion, subject: fusionSubject } : null,
+        // 当天全部时间段已结束（放学后/提前放学后）：课表实例据此切换“放学后显示次日”
+        isFinished: isTimetableFinished(filteredTimetable, currentTime)
+    };
 }
 
 

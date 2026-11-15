@@ -4,7 +4,7 @@ const _settings = {
         "3": 0,
         "4": 0
     },
-    "semester_start_date": "",
+    "semester_start_date": "2024-09-01",
     "semester_start_week": 1,
     "rotation_mode": "timetable",
     "multi_rotation_entries": [],
@@ -44,32 +44,29 @@ const _settings = {
                 "options": {}
             },
             {
-                "id": "schedule-1",
+                "id": "schedule-1794724329429-bxvaf",
                 "type": "schedule",
-                "options": {}
+                "options": {
+                    "nextDay": "afterSchool"
+                }
             },
             {
                 "id": "countdown-1789104879309-ypmj9",
                 "type": "countdown",
                 "options": {
                     "mode": "date",
-                    "target": "2027-06-07"
-                }
-            },
-            {
-                "id": "weather-1790774034149-89eik",
-                "type": "weather",
-                "options": {
-                    "city": ""
+                    "target": "2027-06-07",
+                    "start": "2026-09-01",
+                    "showProgress": true
                 }
             }
         ]
     ],
     "css_style": {
-        "--center-font-size": "35px",
+        "--center-font-size": "40px",
         "--corner-font-size": "14px",
         "--countdown-font-size": "25px",
-        "--global-border-radius": "10px",
+        "--global-border-radius": "7px",
         "--global-bg-opacity": "0.5",
         "--container-bg-padding": "8px 14px",
         "--countdown-bg-padding": "5px 12px",
@@ -83,10 +80,11 @@ const _settings = {
     },
     "window_position": "top",
     "weather": {
-        "latitude": 30.7522,
-        "longitude": 120.75,
-        "city_name": "嘉兴"
-    }
+        "latitude": 37.8694,
+        "longitude": 112.5603,
+        "city_name": "太原"
+    },
+    "countdown_style": "floating"
 }
 
 var settings = JSON.parse(JSON.stringify(_settings))

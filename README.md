@@ -23,7 +23,8 @@
 
 - 在右侧 Releases 中下载最新版本并解压，`classSchedule.exe` 为程序主文件。
 - 通过系统托盘图标打开软件菜单，可以使用课表配置编辑器、软件设置、课程融合和计时矫正等功能。
-- 在菜单中打开 `课表配置编辑器` 可以直接编辑课程、时间表和每天使用的课表，也可以手动编辑 `resources/app/js/scheduleConfig.js`。
+- 在菜单中打开 `课表配置编辑器` 可以直接编辑课程、时间表和每天使用的课表，也可以手动编辑 `resources/app/js/scheduleConfig/` 下的课表 js 文件。
+- 课表文件统一放在 `resources/app/js/scheduleConfig/` 目录中，可以放入多个 `.js` 课表文件；编辑器工具栏左侧可切换当前使用的课表文件，也可对当前文件重命名（重命名/切换后会自动重载课表）。
 - 在菜单中打开 `软件设置` 可以调整星期栏、倒计时、多周轮换、组件布局和自定义文本等设置。
 - `软件设置` 中的样式设置可以修改界面样式，也可以直接编辑 `resources/app/js/settings.js` 中的 `css_style` 或 `resources/app/css/style.css`。
 - 多周课表轮换的偏移量保存在 `resources/app/js/settings.js` 的 `rotation_offset` 中。
@@ -33,7 +34,7 @@
 
 ### 自定义每天加载的课表
 
-`scheduleConfig.js` 中的 `daily_class` 用于定义课表内容，可以继续添加任意数量的课���。`daily_schedule` 用于指定星期日到星期六分别加载哪一个课表，数组中的数字对应 `daily_class` 的下标。
+`js/scheduleConfig/` 下当前生效的课表文件中的 `daily_class` 用于定义课表内容，可以继续添加任意数量的课表。`daily_schedule` 用于指定星期日到星期六分别加载哪一个课表，数组中的数字对应 `daily_class` 的下标。
 
 例如：
 

@@ -52,10 +52,9 @@ function render(items) {
     });
 
     requestAnimationFrame(() => {
-        // 上报含四周 18px 透明阴影边距的窗口总尺寸（与 main.js TRAY_MENU_SHADOW_MARGIN 一致）
-        const m = 18;
-        const h = menuEl.getBoundingClientRect().height + m * 2;
-        ipcRenderer.send('tray-menu-size', { width: 248 + m * 2, height: Math.ceil(h) });
+        // 上报菜单本体的实际尺寸（窗口与菜单等大，不再含透明阴影边距）。
+        // 必须用 offsetWidth/offsetHeight：菜单有 scale 入场动画，getBoundingClientRect 会取到缩放后的尺寸
+        ipcRenderer.send('tray-menu-size', { width: menuEl.offsetWidth, height: menuEl.offsetHeight });
     });
 }
 
