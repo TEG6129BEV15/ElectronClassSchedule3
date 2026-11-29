@@ -78,9 +78,19 @@
             background: rgba(0, 0, 0, 0.07);
         }
 
+        .item.disabled,
+        .item.disabled:hover {
+            opacity: 0.42;
+            background: transparent;
+        }
+
         body.dark .item:hover,
         body.dark .item.active {
             background: rgba(255, 255, 255, 0.1);
+        }
+
+        body.dark .item.disabled:hover {
+            background: transparent;
         }
 
         .icon {

@@ -79,6 +79,10 @@ function ConfigEditorApp() {
   const [nameModal, setNameModal] = useState(null);
   // “导入”来源选择弹窗
   const [importModalOpen, setImportModalOpen] = useState(false);
+  // 导入方式：'merge' 合并到当前课表 / 'new' 作为新课表（新建独立课表文件）
+  const [importTarget, setImportTarget] = useState('merge');
+  // 无分钟时间的课表（图片/节次表）导入前的时间推导设置
+  const [timingModal, setTimingModal] = useState(null);
   // 课表文件：js/scheduleConfig/ 下的多个 .js 文件，可切换当前生效文件
   const [scheduleFileState, setScheduleFileState] = useState({ files: [], active: '' });
   // 重命名课表文件弹窗：{ value, error }
@@ -310,6 +314,11 @@ function ConfigEditorApp() {
     ipcRenderer.invoke('import-cses-file').then((cses) => {
       if (!cses) return;
       try {
+        if (importTarget === 'new') {
+          const converted = csesToConfig(cses, createStandaloneScheduleBase());
+          saveAsNewScheduleFile(converted, 'CSES课表');
+          return;
+        }
         const converted = csesToConfig(cses, configRef.current);
         initFromConfig(converted);
         alert('已从 CSES 文件导入，请在“时间表/课表”页面核对后点击“保存”生效。');
@@ -405,9 +414,48 @@ function ConfigEditorApp() {
       });
   };
 
+  // “作为新课表”使用的空白底稿：保留倒计时/时间源等通用设置，
+  // 剥离当前课表的时间表、每日课表与科目映射，避免旧内容混入新课表
+  const createStandaloneScheduleBase = () => {
+    const current = configRef.current && typeof configRef.current === 'object'
+      ? JSON.parse(JSON.stringify(configRef.current))
+      : {};
+    return {
+      ...current,
+      timetable: {},
+      subject_name: {},
+      daily_class: [],
+      daily_schedule: [0, 0, 0, 0, 0, 0, 0],
+      divider: {},
+      daily_rotation_mode: {},
+      daily_rotation: {},
+    };
+  };
+
+  // 把导入结果写成新的独立课表文件，并切换编辑器到该文件
+  const saveAsNewScheduleFile = (config, baseName) => {
+    const name = String(baseName || '').trim() || '导入课表';
+    return ipcRenderer.invoke('create-schedule-config-file', config, name)
+      .then((fileName) => Promise.all([
+        refreshScheduleFiles(),
+        ipcRenderer.invoke('read-config-file'),
+      ]).then(([, data]) => {
+        if (data && typeof data === 'object') initFromConfig(data);
+        alert(`已作为新课表「${fileName}」导入，并切换为当前课表。`);
+      }))
+      .catch((error) => {
+        console.error(error);
+        alert(`导入失败：${error.message || '创建课表文件失败'}`);
+      });
+  };
+
   const importConfig = () => {
     ipcRenderer.invoke('import-config-file').then((importedConfig) => {
       if (!importedConfig) return;
+      if (importTarget === 'new') {
+        saveAsNewScheduleFile(importedConfig, '导入课表');
+        return;
+      }
       initFromConfig(importedConfig);
     }).catch((error) => {
       console.error(error);
@@ -417,8 +465,9 @@ function ConfigEditorApp() {
 
   // 从表格（Excel / CSV）或图片（Windows OCR）导入：解析结果合并进草稿，
   // 用户核对无误后再点击“保存到 scheduleConfig.js”生效
-  const importFromTableOrImage = () => {
-    ipcRenderer.invoke('import-schedule-table').then((result) => {
+  // timing：没有分钟时间的课表按“上午/下午开始时间、每节课时长、放学时间”推导时间段
+  const importFromTableOrImage = (timing) => {
+    ipcRenderer.invoke('import-schedule-table', timing).then((result) => {
       if (!result) return;
       if (result.error) {
         alert(`导入失败：${result.error}`);
@@ -427,10 +476,49 @@ function ConfigEditorApp() {
       const { kind, parsed } = result;
       if (!parsed) return;
       if (kind === 'image'
-        && !window.confirm(`已通过 OCR 识别图片，识别结果可能不准确。\n\n${parsed.summary}\n\n导入将替换当前编辑中的课表（未保存的内容会丢失），是否继续？`)) {
+        && !window.confirm(`已通过 OCR 识别图片，识别结果可能不准确。\n\n${parsed.summary}\n\n${importTarget === 'new' ? '导入将保存为一个新的课表文件并切换过去。' : '导入将合并到当前编辑中的课表。'}是否继续？`)) {
         return;
       }
-      const merged = mergeImportedTimetable(configRef.current, parsed);
+      if (importTarget === 'new') {
+        const standalone = mergeImportedTimetable(createStandaloneScheduleBase(), parsed);
+        saveAsNewScheduleFile(standalone, parsed.timetableName);
+        return;
+      }
+      const merged = mergeImportedTimetable(configRef.current, parsed, { mode: 'merge' });
+      initFromConfig(merged);
+      alert(`已导入：${parsed.summary}。\n请在“时间表 / 课表”页面核对后点击“保存”生效。`);
+    }).catch((error) => {
+      console.error(error);
+      alert(`导入失败：${error.message || '读取文件失败'}`);
+    });
+  };
+
+  // 从 ClassIsland（CI1 / CI2）或 Class Widgets（CW1 / CW2）导入课表文件
+  const importFromExternal = (source, version) => {
+    const channel = source === 'classisland' ? 'import-classisland-profile' : 'import-classwidgets-profile';
+    const label = source === 'classisland'
+      ? `ClassIsland ${version === '2' ? '2.x' : '1.x'}`
+      : `Class Widgets ${version === '2' ? '2' : '1'}`;
+    ipcRenderer.invoke(channel, version).then((result) => {
+      if (!result) return;
+      if (result.error) {
+        alert(`导入失败：${result.error}`);
+        return;
+      }
+      const { parsed } = result;
+      if (!parsed) return;
+      const targetText = importTarget === 'new'
+        ? '导入将保存为一个新的课表文件并切换过去，当前课表文件不受影响。'
+        : '导入将合并到当前编辑中的课表。';
+      if (!window.confirm(`将导入 ${label} 课表：${parsed.summary}\n\n${targetText}是否继续？`)) {
+        return;
+      }
+      if (importTarget === 'new') {
+        const standalone = mergeImportedTimetable(createStandaloneScheduleBase(), parsed);
+        saveAsNewScheduleFile(standalone, parsed.timetableName);
+        return;
+      }
+      const merged = mergeImportedTimetable(configRef.current, parsed, { mode: 'merge' });
       initFromConfig(merged);
       alert(`已导入：${parsed.summary}。\n请在“时间表 / 课表”页面核对后点击“保存”生效。`);
     }).catch((error) => {
@@ -625,7 +713,7 @@ function ConfigEditorApp() {
         >
           <div className="ce-modal-dialog import-dialog" role="dialog" aria-modal="true">
             <h3 className="ce-modal-title">导入</h3>
-            <p className="field-help">请选择导入来源。</p>
+            <p className="field-help">请选择导入来源，以及导入方式。</p>
             <div className="import-options">
               <button
                 type="button"
@@ -646,14 +734,158 @@ function ConfigEditorApp() {
               <button
                 type="button"
                 className="import-option"
-                onClick={() => { setImportModalOpen(false); importFromTableOrImage(); }}
+                onClick={() => {
+                  setImportModalOpen(false);
+                  setTimingModal({ morningStart: '08:00', afternoonStart: '14:00', duration: 45, endTime: '17:30' });
+                }}
               >
                 <strong>从表格 / 图片导入</strong>
-                <span>支持 Excel（xlsx / xls）、CSV 表格，或课表截图（使用 Windows OCR 识别，图片结果可能有误需核对）。</span>
+                <span>支持 Excel（xlsx / xls）、CSV 表格，或课表截图（使用 Windows OCR 识别，图片结果可能有误需核对）。无分钟时间的课表会按“午休/中午”分界推导上课时间。</span>
+              </button>
+              <button
+                type="button"
+                className="import-option"
+                onClick={() => { setImportModalOpen(false); importFromExternal('classisland', '1'); }}
+              >
+                <strong>从 ClassIsland 导入（CI1）</strong>
+                <span>导入 ClassIsland 1.x 的档案 JSON（Default.json 等）。</span>
+              </button>
+              <button
+                type="button"
+                className="import-option"
+                onClick={() => { setImportModalOpen(false); importFromExternal('classisland', '2'); }}
+              >
+                <strong>从 ClassIsland 导入（CI2）</strong>
+                <span>导入 ClassIsland 2.x 的档案 JSON。</span>
+              </button>
+              <button
+                type="button"
+                className="import-option"
+                onClick={() => { setImportModalOpen(false); importFromExternal('classwidgets', '1'); }}
+              >
+                <strong>从 Class Widgets 导入（CW1）</strong>
+                <span>导入 Class Widgets 1.x 的课表文件（含 part / timeline / schedule）。</span>
+              </button>
+              <button
+                type="button"
+                className="import-option"
+                onClick={() => { setImportModalOpen(false); importFromExternal('classwidgets', '2'); }}
+              >
+                <strong>从 Class Widgets 导入（CW2）</strong>
+                <span>导入 Class Widgets 2 的课表文件（含 subjects / days）。</span>
               </button>
             </div>
             <div className="ce-modal-actions">
+              <div className="import-target" role="radiogroup" aria-label="导入方式">
+                <label className="import-target-option">
+                  <input
+                    type="radio"
+                    name="import-target"
+                    value="merge"
+                    checked={importTarget === 'merge'}
+                    onChange={() => setImportTarget('merge')}
+                  />
+                  <span>
+                    <strong>合并到当前课表</strong>
+                    <em>导入内容合并进当前正在编辑的课表文件</em>
+                  </span>
+                </label>
+                <label className="import-target-option">
+                  <input
+                    type="radio"
+                    name="import-target"
+                    value="new"
+                    checked={importTarget === 'new'}
+                    onChange={() => setImportTarget('new')}
+                  />
+                  <span>
+                    <strong>作为新课表</strong>
+                    <em>新建独立课表文件并切换，未保存的修改会丢失</em>
+                  </span>
+                </label>
+              </div>
               <Button onClick={() => setImportModalOpen(false)}>取消</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {timingModal && (
+        <div
+          className="ce-modal-overlay"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setTimingModal(null); }}
+        >
+          <div
+            className="ce-modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setTimingModal(null);
+              }
+            }}
+          >
+            <h3 className="ce-modal-title">推导上课时间</h3>
+            <p className="field-help">
+              表格或图片中没有分钟时间（只有节次和科目）时，以“午休/中午”作为上下午分界，
+              按下面的设置生成时间表。含有明确时间的表格会直接使用表格中的时间。
+            </p>
+            <div className="field">
+              <label htmlFor="ceTimingMorning">上午开始时间</label>
+              <Input
+                id="ceTimingMorning"
+                type="time"
+                step="60"
+                value={timingModal.morningStart}
+                onChange={(event) => setTimingModal({ ...timingModal, morningStart: event.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ceTimingAfternoon">下午开始时间</label>
+              <Input
+                id="ceTimingAfternoon"
+                type="time"
+                step="60"
+                value={timingModal.afternoonStart}
+                onChange={(event) => setTimingModal({ ...timingModal, afternoonStart: event.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ceTimingDuration">每节课持续时间（分钟）</label>
+              <Input
+                id="ceTimingDuration"
+                type="number"
+                min="15"
+                max="120"
+                value={String(timingModal.duration)}
+                onChange={(event) => setTimingModal({ ...timingModal, duration: event.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="ceTimingEnd">放学时间（最后一节下课）</label>
+              <Input
+                id="ceTimingEnd"
+                type="time"
+                step="60"
+                value={timingModal.endTime}
+                onChange={(event) => setTimingModal({ ...timingModal, endTime: event.target.value })}
+              />
+            </div>
+            <p className="field-help">放学时间用于推算课间休息；如果与课程节数不匹配，将按 10 分钟课间处理。</p>
+            <div className="ce-modal-actions">
+              <Button onClick={() => setTimingModal(null)}>取消</Button>
+              <Button
+                className="win-primary"
+                appearance="primary"
+                onClick={() => {
+                  const timing = { ...timingModal, duration: Number(timingModal.duration) || 45 };
+                  setTimingModal(null);
+                  importFromTableOrImage(timing);
+                }}
+              >
+                选择文件并导入
+              </Button>
             </div>
           </div>
         </div>

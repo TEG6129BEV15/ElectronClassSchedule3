@@ -17,6 +17,11 @@ function render(items) {
         const row = document.createElement('div');
         row.className = 'item';
         row.dataset.id = item.id;
+        if (item.disabled) {
+            row.classList.add('disabled');
+            row.setAttribute('aria-disabled', 'true');
+            if (item.hint) row.title = item.hint;
+        }
 
         const iconBox = document.createElement('span');
         iconBox.className = 'icon';
@@ -46,6 +51,7 @@ function render(items) {
         }
 
         row.addEventListener('click', () => {
+            if (item.disabled) return;
             ipcRenderer.send('tray-menu-action', item.id);
         });
         menuEl.appendChild(row);

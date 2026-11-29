@@ -12,6 +12,8 @@ import PluginsPage from './PluginsPage.jsx';
 import SecurityPage from './SecurityPage.jsx';
 import AutomationPage from './AutomationPage.jsx';
 import WeatherPage from './WeatherPage.jsx';
+import UpdatePage from './UpdatePage.jsx';
+import AboutPage from './AboutPage.jsx';
 import '../../common/tokens.css';
 import '../../common/chrome.css';
 import './software-settings.css';
@@ -28,6 +30,8 @@ const NAV_ITEMS = [
   { page: 'security', label: '安全设置', icon: ICONS.lock },
   { page: 'themes', label: '主题', icon: ICONS.palette },
   { page: 'plugins', label: '插件', icon: ICONS.plugin },
+  { page: 'update', label: '软件更新', icon: ICONS.update },
+  { page: 'about', label: '关于', icon: ICONS.about },
 ];
 
 // ==== 课程提醒（即将上课/上课/下课）卡片定义 ====
@@ -1500,6 +1504,14 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                   persistSettings((s) => { s.automation_rules = next; }, '自动化规则已保存');
                 }}
               />
+            </section>
+
+            <section className={`ss-page${activePage === 'update' ? ' active' : ''}`}>
+              <UpdatePage onStatus={setStatus} />
+            </section>
+
+            <section className={`ss-page${activePage === 'about' ? ' active' : ''}`}>
+              <AboutPage />
             </section>
 
             </main>

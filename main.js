@@ -3,10 +3,10 @@ const path = require('path');
 const fs = require('fs')
 const os = require('os')
 const crypto = require('crypto')
-const { execFile, exec } = require('child_process')
+const { execFile, exec, spawn } = require('child_process')
 const createShortcut = require('windows-shortcuts')
 const yaml = require('js-yaml')
-const { parseTableFile, parseImageFile } = require('./schedule-import');
+const { parseTableFile, parseImageFile, parseClassIslandProfile, parseClassWidgetsProfile } = require('./schedule-import');
 const startupFolderPath = path.join(os.homedir(), 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
 const Store = require('electron-store');
 const { DisableMinimize } = require('electron-disable-minimize');
@@ -58,18 +58,41 @@ let configEditorWin = undefined;
 let softwareSettingsWin = undefined;
 let courseFusionWin = undefined;
 let earlyDismissalWin = undefined;
+let tempAdjustWin = undefined;
+let tempAdjustOpening = false;
 
-// ===== 当天临时覆盖层 =====
-// - 临时调课：持久化到 userData（带日期键），当天内重启软件/重启系统都保持，
-//   跨天后日期不匹配自动失效恢复原始课表
+// ===== 临时覆盖层 =====
+// - 临时调课：持久化到 userData（带周一日期键），本周内重启软件/系统都保持，
+//   进入下一周后自动清空并恢复原始课表
 // - 提前放学：仅存主进程内存，重启软件即失效；跨天后由渲染层按日期判断失效
 // 保存在主进程（而非渲染层）是为了让主窗口 reload（如保存配置后）后仍可拉回
-let runtimeTempCourseChanges = null; // { date, items: [{ dayIndex, slotIndex, subject }] }
+let runtimeTempCourseChanges = null; // { weekStart, items: [{ date, dayIndex, slotIndex, subject }] }
 let runtimeEarlyDismissal = null;    // { date, time: 'HH:MM' }
 
 function runtimeTodayKey() {
     const d = new Date();
     return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function localDateKey(date) {
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function runtimeWeekKey(date = new Date()) {
+    const monday = new Date(date);
+    const day = monday.getDay();
+    monday.setDate(monday.getDate() - (day === 0 ? 6 : day - 1));
+    monday.setHours(0, 0, 0, 0);
+    return localDateKey(monday);
+}
+
+function isDateInRuntimeWeek(value, weekStart) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));
+    if (!match) return false;
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    return localDateKey(date) === value && runtimeWeekKey(date) === weekStart;
 }
 
 // 临时调课持久化文件（userData 目录随软件卸载/清理，不影响原始课表配置）
@@ -96,15 +119,33 @@ function ensureProtectedDataLayout() {
 
 const tempCourseChangesPath = () => path.join(protectedDataDir(), 'temp-course-changes.json');
 
+function normalizeTempCourseChanges(payload) {
+    const weekStart = runtimeWeekKey();
+    if (!payload || payload.weekStart !== weekStart || !Array.isArray(payload.items)) return null;
+    const items = [];
+    for (const item of payload.items) {
+        if (!item || !isDateInRuntimeWeek(item.date, weekStart)
+            || !Number.isInteger(item.dayIndex) || item.dayIndex < 0
+            || !Number.isInteger(item.slotIndex) || item.slotIndex < 0
+            || typeof item.subject !== 'string') return null;
+        items.push({
+            date: item.date,
+            dayIndex: item.dayIndex,
+            slotIndex: item.slotIndex,
+            subject: item.subject
+        });
+    }
+    return { weekStart, items };
+}
+
 function loadTempCourseChanges() {
     try {
         const data = JSON.parse(fs.readFileSync(tempCourseChangesPath(), 'utf8'));
-        runtimeTempCourseChanges = (data && typeof data === 'object'
-            && data.date === runtimeTodayKey() && Array.isArray(data.items)) ? data : null;
+        runtimeTempCourseChanges = normalizeTempCourseChanges(data);
     } catch (error) {
         runtimeTempCourseChanges = null;
     }
-    // 过期数据顺手清盘，避免残留到下一天被误恢复
+    // 旧版按天数据、非法数据和上周数据均不恢复，并顺手清盘。
     if (!runtimeTempCourseChanges) saveTempCourseChanges();
 }
 
@@ -115,18 +156,32 @@ function saveTempCourseChanges() {
     } catch (error) { /* 写盘失败时覆盖层仅本次运行有效 */ }
 }
 
-ipcMain.handle('get-temp-course-changes', () => {
-    // 跨天后惰性失效：日期不匹配即清空并清理持久化文件
-    if (runtimeTempCourseChanges && runtimeTempCourseChanges.date !== runtimeTodayKey()) {
-        runtimeTempCourseChanges = null;
-        saveTempCourseChanges();
+function broadcastTempCourseChanges() {
+    if (win && !win.isDestroyed()) {
+        win.webContents.send('temp-course-changes-changed', runtimeTempCourseChanges);
     }
+}
+
+function resetTempCourseChangesIfExpired(now = new Date()) {
+    if (!runtimeTempCourseChanges || runtimeTempCourseChanges.weekStart === runtimeWeekKey(now)) return;
+    runtimeTempCourseChanges = null;
+    saveTempCourseChanges();
+    broadcastTempCourseChanges();
+    // 已打开的周快照也已过期，关闭以避免把上周操作重新提交。
+    if (tempAdjustWin && !tempAdjustWin.isDestroyed()) tempAdjustWin.close();
+}
+
+ipcMain.handle('get-temp-course-changes', () => {
+    resetTempCourseChangesIfExpired();
     return runtimeTempCourseChanges;
 })
-ipcMain.on('set-temp-course-changes', (event, payload) => {
-    runtimeTempCourseChanges = (payload && typeof payload === 'object'
-        && typeof payload.date === 'string' && Array.isArray(payload.items)) ? payload : null;
+ipcMain.handle('set-temp-course-changes', (event, payload) => {
+    const next = payload === null ? null : normalizeTempCourseChanges(payload);
+    if (payload !== null && !next) return { ok: false, error: '调课数据无效或已跨周，请重新打开调课窗口。' };
+    runtimeTempCourseChanges = next;
     saveTempCourseChanges();
+    broadcastTempCourseChanges();
+    return { ok: true, changes: runtimeTempCourseChanges };
 })
 
 ipcMain.handle('get-temp-early-dismissal', () => runtimeEarlyDismissal)
@@ -198,14 +253,42 @@ const createWindow = () => {
     win.webContents.on('did-finish-load', () => {
         win.setIgnoreMouseEvents(true, { forward: true });
         win.webContents.send('ClassCountdown', store.get('isDuringClassCountdown', true))
-        win.webContents.send('ClassHidden', store.get('isDuringClassHidden', false))
+        win.webContents.send('ClassHidden', computeClassHidden())
     })
     // 主进程心跳：主进程的 setInterval 不受渲染进程节流/挂起影响，
     // 且 IPC 消息即使在渲染进程定时器被节流时也会立即派发，
     // 保证课表每秒都会重新计算（如放学后切换到次日课表）。
+    // 同时下发主进程（Node）的当前时间戳：渲染层将它与页面 Date 做双路
+    // 跳变检测，任一路先跟随系统时间修改都能立即校准（见 js/index.js getSystemNow）。
+    // Windows 上两个既有进程都可能暂时保留旧时间，因此收到 WM_TIMECHANGE 时
+    // 另起系统进程读取权威时间；主进程时钟追平前，普通心跳也使用该校正基准。
+    let externalClockBase = null
+    let clockQueryGeneration = 0
     const heartbeat = () => {
-        if (win && !win.isDestroyed()) win.webContents.send('app-heartbeat')
+        if (!win || win.isDestroyed()) return
+        let wallNow = Date.now()
+        if (externalClockBase) {
+            const corrected = externalClockBase.wall + (performance.now() - externalClockBase.mono)
+            if (Math.abs(wallNow - corrected) <= 1500) externalClockBase = null
+            else wallNow = corrected
+        }
+        resetTempCourseChangesIfExpired(new Date(wallNow))
+        win.webContents.send('app-heartbeat', wallNow)
     }
+    const syncWindowsClock = () => {
+        const generation = ++clockQueryGeneration
+        execFile('powershell.exe', [
+            '-NoProfile', '-NonInteractive', '-Command',
+            '[DateTimeOffset]::Now.ToUnixTimeMilliseconds()'
+        ], { windowsHide: true, timeout: 10000 }, (error, stdout) => {
+            const text = String(stdout || '').trim()
+            const wall = Number(text)
+            if (generation !== clockQueryGeneration || error || !text || !Number.isFinite(wall)) return
+            externalClockBase = { wall, mono: performance.now() }
+            heartbeat()
+        })
+    }
+    if (process.platform === 'win32') win.hookWindowMessage(0x001e, syncWindowsClock)
     setInterval(heartbeat, 1000)
     // 光标轮询驱动行级淡化：forward 穿透模式下转发的 mousemove 事件不可靠
     // （有概率长时间收不到，刚启动时尤其明显），渲染进程无法稳定感知光标。
@@ -231,9 +314,9 @@ const createWindow = () => {
             win.webContents.send('cursor-position', lastCursorState)
         }
     }, 50)
-    // 系统休眠唤醒、解锁屏幕后立即补一次刷新
-    powerMonitor.on('resume', heartbeat)
-    powerMonitor.on('unlock-screen', heartbeat)
+    // 系统休眠唤醒、解锁屏幕后立即重新校时并补一次刷新
+    powerMonitor.on('resume', syncWindowsClock)
+    powerMonitor.on('unlock-screen', syncWindowsClock)
     // 主窗口用 floating 级置顶：高于普通窗口，但低于 screen-saver 级。
     // 之前用 screen-saver 会压过 WPS 批注等创建的全屏覆盖层，导致 WPS 偶尔无法批注。
     if (store.get('isWindowAlwaysOnTop', true))
@@ -796,6 +879,7 @@ const SECURITY_MODULES = [
     { id: 'quit', label: '退出程序', group: 'tray' },
     { id: 'restart', label: '重启', group: 'tray' },
     { id: 'hidden', label: '上课隐藏', group: 'tray' },
+    { id: 'windowHide', label: '窗口存在时隐藏', group: 'tray' },
     { id: 'ontop', label: '窗口置顶', group: 'tray' },
     { id: 'countdown', label: '课上计时', group: 'tray' },
 ];
@@ -1269,10 +1353,16 @@ function stopGuardianWatch() {
 
 // 所有“正常退出”（托盘退出/重启等）都留下停止标记；被强杀则不会触发本事件
 app.on('before-quit', () => {
+    stopForegroundWatcher();
     if (guardianReadyMarked) {
         guardianLog('before-quit (graceful) -> sentinel');
         writeGuardianSentinel();
     }
+});
+
+// app.exit() 等强制退出不会触发 before-quit，这里兜底结束前台窗口探测进程
+app.on('quit', () => {
+    stopForegroundWatcher();
 });
 
 // 检测系统是否正在关机/注销（SM_SHUTTINGDOWN），避免在会话销毁时重新拉起
@@ -1749,6 +1839,60 @@ ipcMain.on('open-software-settings', (event, page) => {
     openSoftwareSettingsWindow(typeof page === 'string' ? page : undefined);
 })
 
+// “临时调课”专用窗口：由主窗口生成七天有效课表快照，避免在独立窗口
+// 重复实现 daily_schedule、课表内/多课表轮换及当天手动日程等规则。
+async function openTempAdjustWindow() {
+    if (tempAdjustWin && !tempAdjustWin.isDestroyed()) {
+        tempAdjustWin.show();
+        tempAdjustWin.focus();
+        return;
+    }
+    if (tempAdjustOpening) return;
+    tempAdjustOpening = true;
+    try {
+        resetTempCourseChangesIfExpired();
+        let context = {};
+        if (win && !win.isDestroyed()) {
+            try {
+                const changes = JSON.stringify(runtimeTempCourseChanges || null);
+                const snapshot = await win.webContents.executeJavaScript(
+                    `JSON.stringify(getTempAdjustContext(${changes}))`,
+                    true
+                );
+                context = JSON.parse(snapshot);
+            } catch (error) {
+                console.log('[tempAdjust] failed to read week schedule:', error);
+            }
+        }
+
+        tempAdjustWin = createSettingsWindow(applyWindowSizeMemory('tempAdjust', {
+            width: 1180,
+            height: 800,
+            center: true,
+            frame: false,
+            resizable: true,
+            minWidth: 960,
+            minHeight: 640,
+            title: '临时调课',
+            webPreferences: {
+                nodeIntegration: true,
+                contextIsolation: false,
+                enableRemoteModule: true
+            }
+        }));
+        const targetWindow = tempAdjustWin;
+        targetWindow.loadFile(path.join(__dirname, 'dist', 'temp-adjust.html'), {
+            query: { data: encodeURIComponent(JSON.stringify(context)) }
+        });
+        saveWindowSizeOnClose('tempAdjust', targetWindow);
+        targetWindow.on('closed', () => {
+            if (tempAdjustWin === targetWindow) tempAdjustWin = undefined;
+        });
+    } finally {
+        tempAdjustOpening = false;
+    }
+}
+
 async function openCourseFusionWindow() {
     if (courseFusionWin && !courseFusionWin.isDestroyed()) {
         courseFusionWin.focus();
@@ -1826,6 +1970,16 @@ function openEarlyDismissalWindow() {
     });
 }
 
+// 启动主界面（主课表窗口 + 托盘菜单）。首次启动时会在欢迎向导完成后再调用
+function startMainWindow() {
+    if (win && !win.isDestroyed()) return;
+    createWindow()
+    createTrayMenu()
+    const handle = win.getNativeWindowHandle();
+    DisableMinimize(handle); // Thank to peter's project https://github.com/tbvjaos510/electron-disable-minimize
+    startForegroundWatcher()
+}
+
 app.whenReady().then(() => {
     // 守护进程模式：不创建任何窗口/托盘，仅运行看护逻辑
     if (guardianMode) {
@@ -1838,10 +1992,8 @@ app.whenReady().then(() => {
     ensureThemeDir()
     ensurePluginsDir()
     loadActivePlugins()
-    // 启动时恢复当天的临时调课（date 不匹配则视为无覆盖层）
+    // 启动时恢复本周临时调课（weekStart 不匹配或旧格式则清空）
     loadTempCourseChanges()
-    createWindow()
-    createTrayMenu()
     // 天气设置：开启“自动获取位置”且未指定城市时，启动后后台刷新一次坐标
     const weatherStartup = readWeatherSettings();
     if (weatherStartup.autoLocate && !weatherStartup.city) {
@@ -1852,8 +2004,6 @@ app.whenReady().then(() => {
         }, 4000);
     }
     Menu.setApplicationMenu(null)
-    const handle = win.getNativeWindowHandle();
-    DisableMinimize(handle); // Thank to peter's project https://github.com/tbvjaos510/electron-disable-minimize
     setAutoLaunch()
     setHighPriorityLaunch()
     // 已启用密码保护：恢复进程保护与看门狗；未启用：确保上一会话的看门狗已停止
@@ -1868,6 +2018,335 @@ app.whenReady().then(() => {
     applyFileGuard(guardianEnabled() ? 'protect' : 'restore')
     guardianReadyMarked = true
     guardianLog(`main ready, guardianEnabled=${guardianEnabled()}`)
+
+    // 首次启动（js/settings.js 不存在且 scheduleConfig 为空）先显示欢迎向导，
+    // 完成（或直接关闭）后再创建主界面；后续启动直接进入主界面
+    if (isFirstRun()) {
+        openWelcomeWindow()
+    } else {
+        startMainWindow()
+    }
+})
+
+// ===== 窗口存在时隐藏 =====
+// 开启“窗口置顶”后可在右键菜单中启用本项：当有其它软件的窗口处于前台
+// （即焦点不在桌面）时，主界面自动进入“上课隐藏”外观，只保留倒计时。
+// 前台窗口由常驻 PowerShell 进程轮询（GetForegroundWindow），桌面/任务栏/
+// 本程序自身的窗口不计入。
+const FOREGROUND_IGNORED_CLASSES = new Set([
+    // 桌面与任务栏
+    'Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd',
+    // 开始菜单 / 任务视图等系统 Shell 界面
+    'Windows.UI.Core.CoreWindow', 'XamlExplorerHostIslandWindow', 'MultitaskingViewFrame',
+]);
+let foregroundWatcher = null;
+let foregroundWatcherStopping = false;
+let foregroundHasOtherWindow = false;
+
+function windowHideEnabled() {
+    return store.get('isWindowAlwaysOnTop', true) && store.get('isHideWhenWindowExists', false);
+}
+
+// “上课隐藏”与“窗口存在时隐藏”任一条件成立即隐藏课表、只显示倒计时
+function computeClassHidden() {
+    return store.get('isDuringClassHidden', false)
+        || (windowHideEnabled() && foregroundHasOtherWindow);
+}
+
+function pushClassHiddenState() {
+    if (win && !win.isDestroyed()) {
+        win.webContents.send('ClassHidden', computeClassHidden());
+    }
+}
+
+function applyForegroundWindow(className, pid) {
+    const ignored = !className
+        || !Number.isFinite(pid) || pid <= 0
+        || pid === process.pid
+        || FOREGROUND_IGNORED_CLASSES.has(className);
+    const hasOther = !ignored;
+    if (hasOther === foregroundHasOtherWindow) return;
+    foregroundHasOtherWindow = hasOther;
+    pushClassHiddenState();
+}
+
+function startForegroundWatcher() {
+    if (foregroundWatcher || !windowHideEnabled()) return;
+    try {
+        foregroundWatcherStopping = false;
+        foregroundWatcher = spawn('powershell.exe', [
+            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', path.join(__dirname, 'scripts', 'foreground-window.ps1'),
+            '-ParentPid', String(process.pid),
+        ], { windowsHide: true });
+    } catch (error) {
+        foregroundWatcher = null;
+        return;
+    }
+    const watcher = foregroundWatcher;
+    let buffer = '';
+    watcher.stdout.on('data', (chunk) => {
+        buffer += chunk.toString();
+        let index;
+        while ((index = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, index).trim();
+            buffer = buffer.slice(index + 1);
+            if (!line) continue;
+            const [className = '', pidText = ''] = line.split('\t');
+            applyForegroundWindow(className.trim(), Number(pidText));
+        }
+    });
+    watcher.stderr.on('data', () => { /* PowerShell 偶发警告不影响功能 */ });
+    watcher.on('error', () => {
+        if (foregroundWatcher === watcher) foregroundWatcher = null;
+    });
+    watcher.on('exit', () => {
+        if (foregroundWatcher === watcher) foregroundWatcher = null;
+        if (foregroundHasOtherWindow) {
+            foregroundHasOtherWindow = false;
+            pushClassHiddenState();
+        }
+        // 非主动停止（进程意外退出）且仍需要检测时稍后重启
+        if (!foregroundWatcherStopping && windowHideEnabled()) {
+            setTimeout(startForegroundWatcher, 3000);
+        }
+    });
+}
+
+function stopForegroundWatcher() {
+    foregroundWatcherStopping = true;
+    if (foregroundWatcher) {
+        try { foregroundWatcher.kill(); } catch (error) { /* 忽略 */ }
+        foregroundWatcher = null;
+    }
+    if (foregroundHasOtherWindow) {
+        foregroundHasOtherWindow = false;
+        pushClassHiddenState();
+    }
+}
+
+// ===== 首次启动欢迎向导 =====
+// 触发条件：js/settings.js 不存在，且 scheduleConfig 目录为空（全新安装或配置被清空）。
+// 向导按“外观 → 组件 → 偏好 → 完成”的顺序收集设置，写入 settings.js 与本地存储后
+// 才真正创建主界面；之后启动直接进入主界面。
+let welcomeWin = undefined;
+// 标记首次启动流程已结束，避免“完成”后窗口 closed 事件重复写入默认设置
+let firstRunFinished = false;
+
+// 与 js/settings.js 中的默认值保持一致：首次启动时该文件不存在，
+// 向导需要据此生成完整的配置文件，避免主界面因缺少字段而异常。
+const DEFAULT_SETTINGS_TEMPLATE = {
+    rotation_offset: { 2: 0, 3: 0, 4: 0 },
+    semester_start_date: '2024-09-01',
+    semester_start_week: 1,
+    rotation_mode: 'timetable',
+    multi_rotation_entries: [],
+    custom_text: '请输入文本',
+    reminder_color: '#114514',
+    reminder_class: {
+        upcoming_enabled: false,
+        start_enabled: true,
+        end_enabled: false,
+        upcoming_seconds: 300,
+        upcoming_text: '即将上课',
+        start_text: '上课',
+        end_text: '下课',
+    },
+    reminder_custom: [],
+    reminder_enabled: true,
+    reminder_weather: { enabled: false, time: '07:00', city: '', extreme_enabled: false, quake_enabled: false },
+    reminder_advanced: { sound_enabled: true, sound_source: 'builtin', sound_file: '', ontop_enabled: false, fullscreen_enabled: true },
+    theme_mode: 'dark',
+    component_layout: [[
+        { id: 'date-1789104872317-9mnvj', type: 'date', options: {} },
+        { id: 'schedule-1794724329429-bxvaf', type: 'schedule', options: { nextDay: 'afterSchool' } },
+        {
+            id: 'countdown-1789104879309-ypmj9',
+            type: 'countdown',
+            options: { mode: 'date', target: '2027-06-07', start: '2026-09-01', showProgress: true },
+        },
+    ]],
+    css_style: {
+        '--center-font-size': '40px',
+        '--corner-font-size': '14px',
+        '--countdown-font-size': '25px',
+        '--global-border-radius': '7px',
+        '--global-bg-opacity': '0.5',
+        '--container-bg-padding': '8px 14px',
+        '--countdown-bg-padding': '5px 12px',
+        '--container-space': '10px',
+        '--top-space': '15px',
+        '--main-horizontal-space': '8px',
+        '--divider-width': '2px',
+        '--divider-margin': '6px',
+        '--triangle-size': '16px',
+        '--sub-font-size': '15px',
+    },
+    window_position: 'top',
+    weather: { latitude: 37.8694, longitude: 112.5603, city_name: '太原' },
+    countdown_style: 'floating',
+};
+
+function isFirstRun() {
+    const settingsPath = path.join(__dirname, 'js', 'settings.js');
+    if (fs.existsSync(settingsPath)) return false;
+    try {
+        return listScheduleConfigFiles().length === 0;
+    } catch (error) {
+        return false;
+    }
+}
+
+// 首次启动的默认课表文件：欢迎向导一打开就创建并设为当前生效，
+// 避免主界面启动时因课表目录为空而读取配置失败。
+// 文件名沿用本次需求指定的 Deafult.js（拼写如此）。
+const FIRST_RUN_SCHEDULE_CONFIG_FILE = 'Deafult.js';
+
+function buildDefaultScheduleConfig() {
+    const names = [
+        { Chinese: '周日', English: 'SUN' },
+        { Chinese: '周一', English: 'MON' },
+        { Chinese: '周二', English: 'TUE' },
+        { Chinese: '周三', English: 'WED' },
+        { Chinese: '周四', English: 'THR' },
+        { Chinese: '周五', English: 'FRI' },
+        { Chinese: '周六', English: 'SAT' },
+    ];
+    return {
+        countdown_target: 'hidden',
+        time_source: 'offset',
+        week_display: true,
+        subject_name: {},
+        timetable: { workday: {} },
+        divider: { workday: [] },
+        // 空白课表：所有日期均无课程，主界面显示“暂无课程”占位
+        daily_class: names.map((day) => ({
+            Chinese: day.Chinese,
+            English: day.English,
+            classList: [],
+            timetable: 'workday',
+        })),
+        daily_schedule: [0, 1, 2, 3, 4, 5, 6],
+        daily_rotation_mode: {},
+        daily_rotation: {},
+    };
+}
+
+function ensureFirstRunScheduleConfig() {
+    ensureScheduleConfigDir();
+    const target = path.join(SCHEDULE_CONFIG_DIR, FIRST_RUN_SCHEDULE_CONFIG_FILE);
+    if (!fs.existsSync(target)) {
+        const config = buildDefaultScheduleConfig();
+        // 与现有课表文件保持相同结构（头声明 + 导出变量），供课表编辑器直接读取
+        const content = `// 电子课表默认课表配置（首次启动向导自动创建）\n// 可在“软件设置 → 课表编辑”中修改，也可直接编辑本文件\nconst _scheduleConfig = ${JSON.stringify(config, null, 4)}\n\nvar scheduleConfig = JSON.parse(JSON.stringify(_scheduleConfig))\n`;
+        try {
+            fs.writeFileSync(target, content, 'utf8');
+        } catch (error) {
+            console.error('[welcome] 创建默认课表文件失败:', error);
+            return;
+        }
+    }
+    // 默认启用该课表文件
+    store.set('activeScheduleConfigFile', FIRST_RUN_SCHEDULE_CONFIG_FILE);
+}
+
+function readWelcomeSettings() {
+    const defaults = JSON.parse(JSON.stringify(DEFAULT_SETTINGS_TEMPLATE));
+    const current = readSettingsObject();
+    const merged = { ...defaults, ...current };
+    merged.css_style = { ...defaults.css_style, ...(current && current.css_style ? current.css_style : {}) };
+    return merged;
+}
+
+// 写入首次启动收集到的设置：合并默认值后落盘，并同步本地存储中的偏好开关
+function applyFirstRunSettings(payload) {
+    const settingsPath = path.join(__dirname, 'js', 'settings.js');
+    const next = readWelcomeSettings();
+    if (payload && typeof payload === 'object') {
+        if (payload.theme_mode === 'dark' || payload.theme_mode === 'light' || payload.theme_mode === 'auto') {
+            next.theme_mode = payload.theme_mode;
+        }
+        if (typeof payload.active_theme === 'string') {
+            next.active_theme = payload.active_theme;
+        }
+        if (payload.css_style && typeof payload.css_style === 'object') {
+            next.css_style = { ...next.css_style, ...payload.css_style };
+        }
+        const preferences = payload.preferences;
+        if (preferences && typeof preferences === 'object') {
+            ['isDuringClassCountdown', 'isDuringClassHidden', 'isWindowAlwaysOnTop', 'isHideWhenWindowExists'].forEach((key) => {
+                if (typeof preferences[key] === 'boolean') store.set(key, preferences[key]);
+            });
+            // “窗口存在时隐藏”依赖“窗口置顶”，未置顶时强制关闭，保持菜单状态一致
+            if (!store.get('isWindowAlwaysOnTop', true)) store.set('isHideWhenWindowExists', false);
+        }
+    }
+    const formatted = `const _settings = ${JSON.stringify(next, null, 4)}\n\nvar settings = JSON.parse(JSON.stringify(_settings))\n`;
+    try {
+        fs.writeFileSync(settingsPath, formatted, 'utf8');
+    } catch (error) {
+        console.error('[welcome] 写入默认设置失败:', error);
+    }
+    broadcastThemeMode(next.theme_mode);
+    broadcastActiveTheme();
+}
+
+function finishFirstRunSetup(payload) {
+    if (firstRunFinished) return;
+    firstRunFinished = true;
+    applyFirstRunSettings(payload);
+    // 先创建主窗口再关闭向导：避免出现“最后一个窗口已关闭”导致 app 直接退出的空档
+    startMainWindow();
+    if (welcomeWin && !welcomeWin.isDestroyed()) {
+        welcomeWin.close();
+    }
+}
+
+function openWelcomeWindow() {
+    if (welcomeWin && !welcomeWin.isDestroyed()) {
+        welcomeWin.show();
+        welcomeWin.focus();
+        return;
+    }
+    // 向导开始即创建默认课表并设为当前生效，保证完成后主界面能正常加载配置
+    ensureFirstRunScheduleConfig();
+    welcomeWin = createSettingsWindow({
+        width: 880,
+        height: 660,
+        center: true,
+        frame: false,
+        resizable: false,
+        minimizable: true,
+        maximizable: false,
+        title: '欢迎使用电子课表',
+        webPreferences: {
+            nodeIntegration: true,
+            contextIsolation: false,
+            enableRemoteModule: true,
+        },
+    });
+    welcomeWin.loadFile(path.join(__dirname, 'dist', 'welcome.html'));
+    welcomeWin.on('closed', () => {
+        welcomeWin = undefined;
+        // 未点击完成直接关闭向导：视为采用默认设置，保证主界面能正常启动
+        if (!firstRunFinished) finishFirstRunSetup(null);
+    });
+}
+
+ipcMain.handle('welcome-get-state', async () => ({
+    settings: readWelcomeSettings(),
+    themePacks: readThemePacks().map((pack) => ({ id: pack.id, name: pack.name })),
+    preferences: {
+        isDuringClassCountdown: store.get('isDuringClassCountdown', true),
+        isDuringClassHidden: store.get('isDuringClassHidden', false),
+        isWindowAlwaysOnTop: store.get('isWindowAlwaysOnTop', true),
+        isHideWhenWindowExists: store.get('isHideWhenWindowExists', false),
+    },
+}))
+
+ipcMain.handle('welcome-complete', async (event, payload) => {
+    finishFirstRunSetup(payload);
+    return true;
 })
 
 function createTrayMenu() {
@@ -1921,6 +2400,15 @@ function buildTrayMenuModel() {
         { id: 'countdown', label: '课上计时', type: 'checkbox', checked: store.get('isDuringClassCountdown', true) },
         { id: 'ontop', label: '窗口置顶', type: 'checkbox', checked: store.get('isWindowAlwaysOnTop', true) },
         { id: 'hidden', label: '上课隐藏', type: 'checkbox', checked: store.get('isDuringClassHidden', false) },
+        {
+            id: 'windowHide',
+            label: '窗口存在时隐藏',
+            type: 'checkbox',
+            checked: store.get('isHideWhenWindowExists', false),
+            // 仅在“窗口置顶”开启时可更改：未置顶时其它窗口本就会遮挡课表，无需该模式
+            disabled: !store.get('isWindowAlwaysOnTop', true),
+            hint: store.get('isWindowAlwaysOnTop', true) ? '' : '需先开启“窗口置顶”',
+        },
         { type: 'separator' },
         { id: 'editor', label: '课表配置编辑器', icon: iconUrl('editor.png') },
         { id: 'settings', label: '软件设置', icon: iconUrl('setting.png') },
@@ -2036,7 +2524,7 @@ function executeTrayAction(id, unlocked = false) {
     }
     switch (id) {
         case 'adjust':
-            win.webContents.send('openSettingDialog');
+            openTempAdjustWindow();
             return false;
         case 'fusion':
             openCourseFusionWindow();
@@ -2060,12 +2548,26 @@ function executeTrayAction(id, unlocked = false) {
                 win.setAlwaysOnTop(true, 'floating');
             else
                 win.setAlwaysOnTop(false);
+            // 置顶关闭后“窗口存在时隐藏”不再生效（菜单项同时变为不可更改）
+            if (checked) startForegroundWatcher();
+            else stopForegroundWatcher();
+            pushClassHiddenState();
             return true;
         }
         case 'hidden': {
             const checked = !store.get('isDuringClassHidden', false);
             store.set('isDuringClassHidden', checked);
-            win.webContents.send('ClassHidden', checked);
+            pushClassHiddenState();
+            return true;
+        }
+        case 'windowHide': {
+            // 未开启“窗口置顶”时本项不可更改
+            if (!store.get('isWindowAlwaysOnTop', true)) return true;
+            const checked = !store.get('isHideWhenWindowExists', false);
+            store.set('isHideWhenWindowExists', checked);
+            if (checked) startForegroundWatcher();
+            else stopForegroundWatcher();
+            pushClassHiddenState();
             return true;
         }
         case 'editor':
@@ -2077,6 +2579,7 @@ function executeTrayAction(id, unlocked = false) {
         case 'restart':
             // 立即退出并重新启动本程序（app.exit 不触发 before-quit，需显式停止看门狗）
             stopGuardianWatch();
+            stopForegroundWatcher();
             app.relaunch();
             app.exit(0);
             return false;
@@ -2961,6 +3464,46 @@ ipcMain.handle('rename-schedule-config-file', async (event, from, to) => {
     return next;
 })
 
+// 导入“作为新课表”：把导入结果写成 js/scheduleConfig/ 下的独立文件并设为当前课表，
+// 原课表文件保持不变。文件名冲突时自动追加 (1)(2)…
+ipcMain.handle('create-schedule-config-file', async (event, config, baseName) => {
+    if (!config || typeof config !== 'object' || !Array.isArray(config.daily_class)) {
+        throw new Error('导入结果缺少有效的课表数据');
+    }
+    ensureScheduleConfigDir();
+    const existing = new Set(listScheduleConfigFiles().map((name) => name.replace(/\.js$/i, '')));
+    const rawBase = String(baseName || '').trim().replace(/\.js$/i, '').trim();
+    const safeBase = (rawBase || '导入课表').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim() || '导入课表';
+    let name = safeBase;
+    let suffix = 1;
+    while (existing.has(name)) {
+        name = `${safeBase}(${suffix})`;
+        suffix += 1;
+    }
+    const fileName = `${name}.js`;
+    const formatted = `const _scheduleConfig = ${JSON.stringify(config, null, 4)}\n\nvar scheduleConfig = JSON.parse(JSON.stringify(_scheduleConfig))\n`;
+    try {
+        fs.writeFileSync(path.join(SCHEDULE_CONFIG_DIR, fileName), formatted, 'utf8');
+    } catch (error) {
+        if (error.code === 'EPERM' || error.code === 'EACCES') {
+            throw new Error('新建课表文件被文件保护拦截，请先在“软件设置 → 安全”中关闭文件保护');
+        }
+        throw error;
+    }
+    store.set('activeScheduleConfigFile', fileName);
+    const sourceWindow = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) {
+        if (sourceWindow && !sourceWindow.isDestroyed()) {
+            win.webContents.once('did-finish-load', () => {
+                if (!sourceWindow.isDestroyed()) sourceWindow.focus();
+            });
+        }
+        reloadMainWindow();
+    }
+    if (sourceWindow && !sourceWindow.isDestroyed()) sourceWindow.focus();
+    return fileName;
+})
+
 ipcMain.handle('read-settings-file', async () => {
     const settingsPath = path.join(__dirname, 'js', 'settings.js');
     const code = fs.readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, '');
@@ -3025,7 +3568,8 @@ ipcMain.handle('import-cses-file', async () => {
 
 // 从表格（Excel / CSV）或图片（Windows OCR）导入课表。
 // 只做解析：主进程返回结构化结果，编辑器负责合并进草稿并由用户确认保存。
-ipcMain.handle('import-schedule-table', async () => {
+// options：无分钟级时间的节次表按“上午/下午开始时间、每节课时长、放学时间”推导时间段
+ipcMain.handle('import-schedule-table', async (event, options) => {
     const result = await dialog.showOpenDialog(configEditorWin, {
         title: '从表格或图片导入课表',
         properties: ['openFile'],
@@ -3041,9 +3585,47 @@ ipcMain.handle('import-schedule-table', async () => {
     const ext = path.extname(filePath).toLowerCase();
     try {
         if (ext === '.xlsx' || ext === '.xls' || ext === '.csv') {
-            return { kind: 'table', parsed: parseTableFile(filePath) };
+            return { kind: 'table', parsed: parseTableFile(filePath, options) };
         }
-        return { kind: 'image', parsed: await parseImageFile(filePath) };
+        return { kind: 'image', parsed: await parseImageFile(filePath, options) };
+    } catch (error) {
+        return { error: (error && error.message) || '导入解析失败' };
+    }
+})
+
+// 从 ClassIsland 档案（1.x / 2.x）导入课表；version 由用户在导入菜单中手动选择
+ipcMain.handle('import-classisland-profile', async (event, version) => {
+    const label = version === '2' ? 'ClassIsland 2.x（CI2）' : 'ClassIsland 1.x（CI1）';
+    const result = await dialog.showOpenDialog(configEditorWin, {
+        title: `从 ${label} 导入课表`,
+        properties: ['openFile'],
+        filters: [
+            { name: 'ClassIsland 档案', extensions: ['json'] },
+            { name: '所有文件', extensions: ['*'] }
+        ]
+    });
+    if (result.canceled || !result.filePaths.length) return null;
+    try {
+        return { kind: 'classisland', parsed: parseClassIslandProfile(result.filePaths[0]) };
+    } catch (error) {
+        return { error: (error && error.message) || '导入解析失败' };
+    }
+})
+
+// 从 Class Widgets 课表文件（1.x / 2.x）导入课表
+ipcMain.handle('import-classwidgets-profile', async (event, version) => {
+    const label = version === '2' ? 'Class Widgets 2（CW2）' : 'Class Widgets 1（CW1）';
+    const result = await dialog.showOpenDialog(configEditorWin, {
+        title: `从 ${label} 导入课表`,
+        properties: ['openFile'],
+        filters: [
+            { name: 'Class Widgets 课表文件', extensions: ['json'] },
+            { name: '所有文件', extensions: ['*'] }
+        ]
+    });
+    if (result.canceled || !result.filePaths.length) return null;
+    try {
+        return { kind: 'classwidgets', parsed: parseClassWidgetsProfile(result.filePaths[0]) };
     } catch (error) {
         return { error: (error && error.message) || '导入解析失败' };
     }
@@ -3129,6 +3711,105 @@ ipcMain.handle('save-main-css-file', async (event, css) => {
 ipcMain.handle('list-theme-packs', async () => readThemePacks())
 
 ipcMain.handle('get-active-theme-pack', async () => getActiveThemePack())
+
+// ===== 软件更新 / 关于 =====
+const UPDATE_REPO = 'TEG6129BEV15/ElectronClassSchedule3';
+const UPDATE_PAGE_URL = `https://github.com/${UPDATE_REPO}/releases/latest`;
+const UPDATE_API_URL = `https://api.github.com/repos/${UPDATE_REPO}/releases/tags/latest`;
+// 与 README 中一致：镜像源通过 ghproxy 转发 GitHub 请求
+const UPDATE_MIRROR_PREFIX = 'https://mirror.ghproxy.com/?q=';
+
+function updateResourceUrl(url) {
+    return store.get('updateUseMirror', false) ? UPDATE_MIRROR_PREFIX + encodeURIComponent(url) : url;
+}
+
+// 从更新日志（本仓库 main.yml 或 GitHub Release 正文）中取出最新一条日期
+function extractLatestUpdateDate(text) {
+    const matches = String(text || '').match(/(20\d{2})\/(\d{1,2})\/(\d{1,2})\s*:/g);
+    if (!matches || !matches.length) return null;
+    let latest = null;
+    matches.forEach((entry) => {
+        const parts = entry.match(/(20\d{2})\/(\d{1,2})\/(\d{1,2})/);
+        if (!parts) return;
+        const value = Number(parts[1]) * 10000 + Number(parts[2]) * 100 + Number(parts[3]);
+        if (latest === null || value > latest) latest = value;
+    });
+    return latest;
+}
+
+function readLocalUpdateDate() {
+    try {
+        const log = fs.readFileSync(path.join(__dirname, '.github', 'workflows', 'main.yml'), 'utf8');
+        return extractLatestUpdateDate(log);
+    } catch (error) {
+        return null;
+    }
+}
+
+ipcMain.handle('update-check', async () => {
+    try {
+        const response = await net.fetch(updateResourceUrl(UPDATE_API_URL), {
+            headers: {
+                'User-Agent': 'eSchedule',
+                'Accept': 'application/vnd.github+json',
+            },
+            cache: 'no-store',
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        const buffer = Buffer.isBuffer(data) ? JSON.parse(data.toString('utf8')) : data;
+        const assets = Array.isArray(buffer.assets) ? buffer.assets : [];
+        const remoteDate = extractLatestUpdateDate(buffer.body);
+        const localDate = readLocalUpdateDate();
+        const downloads = assets
+            .filter((asset) => asset && typeof asset.browser_download_url === 'string')
+            .filter((asset) => /\.zip$/i.test(asset.name || ''))
+            .map((asset) => ({
+                name: /win7/i.test(asset.name) ? 'Win7 / Win8' : 'Win10 / Win11',
+                url: updateResourceUrl(asset.browser_download_url),
+            }));
+        return {
+            ok: true,
+            version: app.getVersion(),
+            source: store.get('updateUseMirror', false) ? 'mirror' : 'github',
+            hasUpdate: remoteDate !== null && localDate !== null ? remoteDate > localDate : null,
+            latest: {
+                name: buffer.name || buffer.tag_name || '最新版本',
+                publishedAt: buffer.published_at || '',
+                notes: String(buffer.body || ''),
+                releasePage: buffer.html_url || UPDATE_PAGE_URL,
+                downloads,
+            },
+        };
+    } catch (error) {
+        return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+})
+
+ipcMain.handle('update-source-get', async () => ({
+    mirror: store.get('updateUseMirror', false),
+}))
+
+ipcMain.handle('update-source-set', async (event, mirror) => {
+    store.set('updateUseMirror', mirror === true);
+    return { mirror: store.get('updateUseMirror', false) };
+})
+
+ipcMain.handle('get-app-info', async () => ({
+    version: app.getVersion(),
+    repoUrl: `https://github.com/${UPDATE_REPO}`,
+    issuesUrl: `https://github.com/${UPDATE_REPO}/issues`,
+    releasesUrl: UPDATE_PAGE_URL,
+    license: 'GPLv3',
+}))
+
+ipcMain.handle('open-external-url', async (event, url) => {
+    const target = String(url || '');
+    if (!/^https?:\/\//i.test(target)) return false;
+    await shell.openExternal(target);
+    return true;
+})
+
 
 ipcMain.on('open-theme-folder', async () => {
     ensureThemeDir();

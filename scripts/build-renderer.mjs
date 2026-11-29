@@ -14,8 +14,10 @@ const pages = [
   'software-settings',
   'exit-confirm',
   'schedule-dialog',
+  'temp-adjust',
   'course-fusion',
   'early-dismissal',
+  'welcome',
 ];
 
 for (let i = 0; i < pages.length; i += 1) {

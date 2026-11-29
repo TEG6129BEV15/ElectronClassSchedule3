@@ -35,9 +35,8 @@ let settings = {
     css_style: {}
 };
 let runtimeCourseFusion = null;
-// 运行时覆盖层（仅本次运行有效，由主进程内存兜底跨窗口刷新，重启软件后不恢复）：
-// - runtimeTempChanges：右键“临时调课”的当天课程替换，跨天自动失效
-// - runtimeEarlyDismissal：托盘“提前放学”设置的当天放学时间，跨天自动失效
+// 临时调课覆盖层按“周一 00:00 至下周一 00:00”保存，并绑定具体日期；
+// 提前放学仍仅当天有效，跨天自动失效。两者均由主进程保存，供主窗口刷新后恢复。
 var runtimeTempChanges = null;
 var runtimeEarlyDismissal = null;
 window.scheduleConfig = scheduleConfig;
@@ -82,9 +81,20 @@ function getDayRotationMode(dayOfWeek) {
     return settings && settings.rotation_mode === 'multi' ? 'multi' : 'timetable';
 }
 
-// “当天”日期键（不带时间偏移）：运行时覆盖层（临时调课/提前放学）按自然日失效
-function getRuntimeTodayKey(date = new Date()) {
+// “当天”日期键（不带时间偏移）：提前放学按自然日失效
+function getRuntimeTodayKey(date = getSystemNow()) {
     return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+}
+
+// 临时调课统一使用可排序的本地日期键和周一键，避免跨月补零不一致。
+function getLocalDateKey(date = getSystemNow()) {
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function getTempAdjustWeekKey(date = getSystemNow()) {
+    return getLocalDateKey(getRotationWeekStart(date));
 }
 
 // 提前放学：仅当天生效的临时放学时间（{ date, time }），跨天后日期不匹配自动失效
@@ -153,6 +163,43 @@ async function loadScheduleConfig() {
     }
 }
 
+// ===== 系统时钟源 =====
+// Windows 修改系统时间后，主进程与渲染进程的 Date 可能先后滞后，且回拨时
+// 两者的新旧状态可能相反。心跳同时采样两路时钟，用 performance.now() 排除
+// 正常流逝：哪一路检测到跳变，就用哪一路重建基准；未跳变的旧时钟不能覆盖
+// 已同步的新时间。基准之外的毫秒增量由本地单调时钟平滑补足。
+var systemClockBase = null; // { wall: 已同步的墙上时间戳, mono: performance.now() }
+var lastSystemClockSample = null; // { main, renderer, mono }
+
+function syncSystemClock(wallMs) {
+    const mono = performance.now();
+    const renderer = Date.now();
+    const main = Number.isFinite(wallMs) ? wallMs : null;
+    const previous = lastSystemClockSample;
+    lastSystemClockSample = { main, renderer, mono };
+
+    if (!systemClockBase) {
+        systemClockBase = { wall: renderer, mono };
+        return;
+    }
+    if (!previous) return;
+
+    const elapsed = mono - previous.mono;
+    const mainJumped = main !== null && previous.main !== null
+        && Math.abs((main - previous.main) - elapsed) > 1500;
+    const rendererJumped = Math.abs((renderer - previous.renderer) - elapsed) > 1500;
+
+    // 渲染进程优先：实测它可能先于主进程跟随回拨；两路同时跳变时结果一致
+    if (rendererJumped) systemClockBase = { wall: renderer, mono };
+    else if (mainJumped) systemClockBase = { wall: main, mono };
+}
+
+// 当前系统时间（未收到心跳前退回本机 Date，保证首帧也能显示）
+function getSystemNow() {
+    if (!systemClockBase) return new Date();
+    return new Date(systemClockBase.wall + (performance.now() - systemClockBase.mono));
+}
+
 var timeOffset = localStorage.getItem('timeOffset')
 if (timeOffset === null) localStorage.setItem('timeOffset', '0')
 timeOffset = Number(localStorage.getItem('timeOffset'))
@@ -183,7 +230,7 @@ function getRotationWeekStart(date) {
     return weekStart;
 }
 
-function getRotationWeekNumber(rotationWeeks, date = new Date()) {
+function getRotationWeekNumber(rotationWeeks, date = getSystemNow()) {
     const now = date instanceof Date ? date : new Date();
     const anchors = readRotationAnchors();
     const currentWeekStart = getRotationWeekStart(now);
@@ -203,7 +250,7 @@ function getRotationWeekNumber(rotationWeeks, date = new Date()) {
 // 学期周数推算：以开学日期为基准（开学当天默认记为第 1 周，semester_start_week
 // 表示"开学日期对应的周数"），再叠加基础设置页的整体轮换偏移 rotation_offset；
 // 周界按周一划分；开学日期未设置或非法时返回 null，走旧锚点逻辑
-function getSemesterWeekNumber(date = new Date()) {
+function getSemesterWeekNumber(date = getSystemNow()) {
     const startText = String(readSemesterConfig('semester_start_date') || '').trim();
     if (!/^\d{4}-\d{1,2}-\d{1,2}$/.test(startText)) return null;
     const parts = startText.split('-').map(Number);
@@ -218,7 +265,7 @@ function getSemesterWeekNumber(date = new Date()) {
 
 // 多课表轮换：本周生效的轮换索引（0 基）。优先用开学日期推算；
 // 未设置开学日期时按旧锚点从第 1 周开始。轮换偏移按周期分别叠加
-function getMultiRotationIndex(cycle, date = new Date()) {
+function getMultiRotationIndex(cycle, date = getSystemNow()) {
     const semesterWeek = getSemesterWeekNumber(date);
     if (semesterWeek !== null) {
         return ((semesterWeek - 1 + readRotationOffset(cycle)) % cycle + cycle) % cycle;
@@ -230,7 +277,7 @@ function getMultiRotationIndex(cycle, date = new Date()) {
 
 
 function getCurrentEditedDate() {
-    let d = new Date();
+    let d = getSystemNow();
     d.setSeconds(d.getSeconds() + timeOffset)
     return d;
 }
@@ -241,7 +288,7 @@ function getCurrentEditedDate() {
 // 返回当前生效的手动索引；未选择或已跨自然天失效时返回 -1（同时清理 localStorage）
 function getManualDayIndex() {
     if (dayOffset === -1) return -1;
-    if (setDayOffsetLastDay == new Date().getDay()) {
+    if (setDayOffsetLastDay == getSystemNow().getDay()) {
         return dayOffset;
     }
     localStorage.setItem('dayOffset', '-1')
@@ -275,16 +322,20 @@ function resolveScheduleIndex(weekdayDelta = 0) {
     if (manualIndex !== -1 && weekdayDelta === 0) {
         return schedules[manualIndex] ? manualIndex : -1;
     }
-    const date = getEffectiveDate(weekdayDelta);
-    // date 已按 weekdayDelta 平移，getDay() 即目标自然日的星期（0 = 周日 ... 6 = 周六），
-    // 与 daily_class 前 7 项顺序一致；这里绝不能再叠加 weekdayDelta（会双重平移）
+    return resolveScheduleIndexForDate(getEffectiveDate(weekdayDelta));
+}
+
+// 任意自然日的课表索引解析。周视图与主课表共用此函数，确保 daily_schedule、
+// 多课表轮换、学期周数和轮换偏移始终遵循同一套规则。
+function resolveScheduleIndexForDate(date) {
+    const schedules = Array.isArray(scheduleConfig.daily_class) ? scheduleConfig.daily_class : [];
+    // date 已平移到目标自然日，getDay() 即目标星期，不能再叠加日期偏移。
     const dayOfWeek = (date.getDay() + 7) % 7;
     const scheduleIndex = Array.isArray(scheduleConfig.daily_schedule) &&
         scheduleConfig.daily_schedule[dayOfWeek] !== undefined
         ? Number(scheduleConfig.daily_schedule[dayOfWeek])
         : dayOfWeek;
     if (Number.isInteger(scheduleIndex) && schedules[scheduleIndex]) {
-        // 多课表轮换：该天可独立设置轮换模式与轮换序列（手动切换优先，已在上方返回）
         if (getDayRotationMode(dayOfWeek) === 'multi') {
             const multiIndex = resolveMultiRotationIndex(date);
             if (multiIndex >= 0) return multiIndex;
@@ -362,7 +413,7 @@ function stripWeekRotationLabel(value) {
     return trimmed.replace(/^\s*[(（][^\)）]*[)）]\s*/, '').trim();
 }
 
-function resolveWeeklySubject(subject, date = new Date()) {
+function resolveWeeklySubject(subject, date = getSystemNow()) {
     if (Array.isArray(subject)) {
         if (!subject.length) return '';
         const length = subject.length;
@@ -382,31 +433,94 @@ function resolveWeeklySubject(subject, date = new Date()) {
     return stripWeekRotationLabel(subject);
 }
 
+// 只把覆盖层应用到其绑定的自然日、课表条目和原始 classList 槽位。
+// 同一 daily_class 被多个日期共用时，其它日期不会受到影响。
+function applyTempCourseChanges(result, date, dayIndex, changes = runtimeTempChanges) {
+    if (!changes || changes.weekStart !== getTempAdjustWeekKey(date)
+        || !Array.isArray(changes.items)) return result;
+    const dateKey = getLocalDateKey(date);
+    changes.items.forEach((item) => {
+        if (item && item.date === dateKey && item.dayIndex === dayIndex
+            && Number.isInteger(item.slotIndex) && item.slotIndex >= 0
+            && item.slotIndex < result.length) {
+            result[item.slotIndex] = String(item.subject ?? '');
+        }
+    });
+    return result;
+}
+
 function getCurrentDaySchedule() {
     const dailyClass = getCurrentDayScheduleConfig();
     if (!dailyClass) return [];
-    const result = dailyClass.classList.map(subject => resolveWeeklySubject(subject, getEffectiveDate(0)));
-    // 当天“临时调课”覆盖层：仅当覆盖层属于今天且作用于当前解析出的课表条目时生效。
-    // 数据保存在主进程内存（窗口刷新不丢），关闭软件后不恢复，跨天后日期不匹配自动失效；
-    // dayIndex 取“当时解析到的课表条目”，切换临时课表后旧替换自然不再显示
-    if (runtimeTempChanges && runtimeTempChanges.date === getRuntimeTodayKey()
-        && Array.isArray(runtimeTempChanges.items)) {
-        const dayIndex = resolveScheduleIndex(0);
-        runtimeTempChanges.items.forEach((item) => {
-            if (item && item.dayIndex === dayIndex && Number.isInteger(item.slotIndex)
-                && item.slotIndex >= 0 && item.slotIndex < result.length) {
-                result[item.slotIndex] = String(item.subject ?? '');
-            }
-        });
-    }
-    return result;
+    const date = getEffectiveDate(0);
+    const result = dailyClass.classList.map(subject => resolveWeeklySubject(subject, date));
+    return applyTempCourseChanges(result, date, resolveScheduleIndex(0));
 }
 
 function getDaySchedule(dayOffset) {
     const dailyClass = getCurrentDayScheduleConfig(dayOffset);
     if (!dailyClass) return [];
-    // 次日视图（dayOffset>0）跨周时，轮换周数也要按平移后的日期推算
-    return dailyClass.classList.map(subject => resolveWeeklySubject(subject, getEffectiveDate(dayOffset)));
+    // 次日视图跨周时，轮换周数与临时调课周界都按平移后的日期推算。
+    const date = getEffectiveDate(dayOffset);
+    const result = dailyClass.classList.map(subject => resolveWeeklySubject(subject, date));
+    return applyTempCourseChanges(result, date, resolveScheduleIndex(dayOffset));
+}
+
+// 专用调课窗口的本周有效课表快照。只列时间表中的数值型课程项，
+// 跳过课间和分割线，同时保留真实 slotIndex 供覆盖层精确定位。
+function getTempAdjustContext(changes = runtimeTempChanges) {
+    const now = getSystemNow();
+    const weekStart = getRotationWeekStart(now);
+    const today = getLocalDateKey(now);
+    const subjects = Object.entries(scheduleConfig.subject_name || {})
+        .filter(([value]) => value !== '')
+        .map(([value, name]) => ({ value, name: name || value }));
+
+    const days = Array.from({ length: 7 }, (_, index) => {
+        const date = new Date(weekStart);
+        date.setDate(weekStart.getDate() + index);
+        const dateKey = getLocalDateKey(date);
+        const isToday = dateKey === today;
+        const scheduleDate = isToday ? getEffectiveDate(0) : date;
+        const dayIndex = isToday ? resolveScheduleIndex(0) : resolveScheduleIndexForDate(date);
+        const schedules = Array.isArray(scheduleConfig.daily_class) ? scheduleConfig.daily_class : [];
+        const dailyClass = dayIndex >= 0 ? schedules[dayIndex] : null;
+        const classList = Array.isArray(dailyClass?.classList) ? dailyClass.classList : [];
+        const resolved = classList.map(subject => resolveWeeklySubject(subject, scheduleDate));
+        applyTempCourseChanges(resolved, date, dayIndex, changes);
+        const timetable = dailyClass?.timetable && scheduleConfig.timetable
+            ? scheduleConfig.timetable[dailyClass.timetable]
+            : null;
+        const lessons = [];
+        if (timetable && typeof timetable === 'object') {
+            Object.entries(timetable).forEach(([timeRange, slotIndex]) => {
+                if (timeRange.indexOf('-') === -1 || !Number.isInteger(slotIndex)
+                    || slotIndex < 0 || slotIndex >= resolved.length) return;
+                const [startTime, endTime] = timeRange.split('-');
+                lessons.push({
+                    date: dateKey,
+                    dayIndex,
+                    slotIndex,
+                    subject: String(resolved[slotIndex] ?? ''),
+                    startTime,
+                    endTime
+                });
+            });
+        }
+        return {
+            date: dateKey,
+            dayIndex,
+            title: dailyClass?.Chinese || '未配置课表',
+            lessons
+        };
+    });
+
+    return {
+        weekStart: getLocalDateKey(weekStart),
+        today,
+        subjects,
+        days
+    };
 }
 
 function isClassCurrent(startTime, endTime, currentTime) {
@@ -628,9 +742,6 @@ function getScheduleData() {
     });
     const divider = computeDividerPositions(filteredTimetable, scheduleConfig.divider?.[timetable]);
     let scheduleArray = [];
-    // 显示序号 → classList 槽位索引的映射（按过滤后的时间表顺序），
-    // 供“临时调课”把用户选中的第 N 节正确映射到 classList 槽位
-    const slotMap = [];
     let currentHighlight = { index: null, type: null, fullName: null, countdown: null, countdownText: null };
     Object.keys(filteredTimetable).forEach((timeRange, index) => {
         // 分割线是单点时间（key 不含 '-'），不参与课程/课间计算
@@ -642,7 +753,6 @@ function getScheduleData() {
             const subjectShortName = currentSchedule[classIndex];
             const subjectFullName = scheduleConfig.subject_name?.[subjectShortName] || subjectShortName || '未知课表';
             scheduleArray.push(subjectShortName);
-            slotMap.push(classIndex);
             if (fusion && scheduleArray.length - 1 === fusion.start) fusionStartTime = startTime;
             if (fusion && scheduleArray.length - 1 >= fusion.start && scheduleArray.length - 1 <= fusion.end) {
                 fusionLastClassEndTime = endTime;
@@ -732,7 +842,6 @@ function getScheduleData() {
     }
     return {
         scheduleArray,
-        slotMap,
         currentHighlight,
         timetable,
         divider,

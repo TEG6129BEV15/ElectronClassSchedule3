@@ -286,6 +286,16 @@
   // 生成单个课表实例的课程 HTML。data 为当天或次日课表数据；
   // 次日课表没有当前/即将开始的概念，内嵌倒计时也不会出现
   function buildScheduleClassHtml(data) {
+    // 当天没有任何课程（如首次启动生成的空白课表）时显示占位文本，
+    // 避免课表区域完全空白
+    const hasAnyClass = Array.isArray(data.scheduleArray)
+      && data.scheduleArray.some((subject) => String(subject ?? '').trim() !== '');
+    if (!hasAnyClass) {
+      const emptyLabel = data.currentHighlight.isNextDay
+        ? '<div class="class breakClassExpanded stateTransition">明天</div>'
+        : '';
+      return `${emptyLabel}<div class="class noClassPlaceholder">暂无课程</div>`;
+    }
     let classHtml = '';
     const fusion = data.fusion;
     const highlightedIndex = data.currentHighlight.displayIndex ?? data.currentHighlight.index;
@@ -593,7 +603,18 @@
         if (isClassHidden) { // 上课隐藏 -> 显示顶部小窗口（与布局模式无关）
           popupVisible = false;
           miniCountdown.style.display = 'block'
-          miniCountdown.innerHTML = `<div class="currentClass">${currentFullName.innerText = scheduleData.currentHighlight.fullName}</div><div class="countdown" style="margin-left:5px">${scheduleData.currentHighlight.countdownText}</div><div class="miniProgress"><i></i></div>`
+          // 复用固定结构：若每秒都重建 innerHTML，新建的进度条元素会触发
+          // `transition: width` 从 0 重新过渡，表现为进度条每秒从头跳到当前位置。
+          // 这里只在结构缺失时创建一次，之后仅更新文字与宽度。
+          let miniName = miniCountdown.querySelector('.currentClass')
+          let miniTime = miniCountdown.querySelector('.countdown')
+          if (!miniName || !miniTime || !miniCountdown.querySelector('.miniProgress')) {
+            miniCountdown.innerHTML = '<div class="currentClass"></div><div class="countdown" style="margin-left:5px"></div><div class="miniProgress"><i></i></div>'
+            miniName = miniCountdown.querySelector('.currentClass')
+            miniTime = miniCountdown.querySelector('.countdown')
+          }
+          miniName.innerText = scheduleData.currentHighlight.fullName
+          miniTime.innerText = scheduleData.currentHighlight.countdownText
         } else if (isRightLayout || inlineChosen || hasComponentBelowSchedule()) {
           // 倒计时已内联在高亮格子中（right 模式/用户选择内嵌），不重复显示倒计时框
           popupVisible = false;
@@ -688,11 +709,16 @@
     // 没有高亮时间段（上学前/放学后）时不需要定位
     if (typeof offset.x !== 'number' || typeof offset.y !== 'number') return
     // 顶排模式下窗口全宽，悬浮框贴近屏幕左右边缘时按视口宽度钳制，
-    // 否则加大倒计时字号后宽出的部分会被窗口裁掉（right 竖排的窗口宽度本身按内容测量）
+    // 否则加大倒计时字号后宽出的部分会被窗口裁掉（right 竖排的窗口宽度本身按内容测量）。
+    // offset.x 相对课表组件，视口边界相对窗口；先把视口左右边界换算到课表坐标系，
+    // 避免首节需要负偏移时被误钳为 left:0，导致三角形向右错开。
     if (document.documentElement.dataset.position !== 'right') {
+      const host = countdownContainer.offsetParent || classContainer.closest('.scheduleComponent')
+      const hostLeft = host ? host.getBoundingClientRect().left : 0
       const width = countdownContainer.offsetWidth
-      const maxLeft = Math.max(0, document.documentElement.clientWidth - width)
-      offset.x = Math.min(Math.max(offset.x, 0), maxLeft)
+      const minLeft = -hostLeft
+      const maxLeft = Math.max(minLeft, document.documentElement.clientWidth - hostLeft - width)
+      offset.x = Math.min(Math.max(offset.x, minLeft), maxLeft)
     }
     if (options.animate === false) countdownContainer.classList.add('noTransition')
     countdownContainer.style.left = offset.x + 'px'
@@ -787,7 +813,7 @@
     });
     instances.filter((component) => component.type === 'time').forEach((component) => {
       const element = document.querySelector(`[data-component-id="${component.id}"] .currentTime`);
-      if (element) element.innerText = (component.options.source === 'system' ? new Date() : editedDate).toLocaleTimeString('zh-CN', { hour12: false });
+      if (element) element.innerText = (component.options.source === 'system' ? getSystemNow() : editedDate).toLocaleTimeString('zh-CN', { hour12: false });
     });
     instances.filter((component) => component.type === 'customText').forEach((component) => {
       const element = document.querySelector(`[data-component-id="${component.id}"]`);
@@ -842,7 +868,20 @@
     runPluginComponentHooks('update');
   }
 
+  // 系统时间同步检测：单调时钟（performance.now）只随真实流逝增长，
+  // 系统时钟（getSystemNow，主进程心跳与页面 Date 双路校准）会被用户修改/NTP 校时拨动。
+  // 两者增量不一致即说明系统时间刚被改过，此时强制全量刷新（reset），
+  // 让课表高亮、倒计时目标、次日切换与星期/轮换周数立即按新时间重算。
+  let lastTickWall = 0
+  let lastTickMono = 0
   function tick(reset = false) {
+    const wallNow = getSystemNow().getTime()
+    const monoNow = performance.now()
+    if (lastTickWall && Math.abs((wallNow - lastTickWall) - (monoNow - lastTickMono)) > 1500) {
+      reset = true
+    }
+    lastTickWall = wallNow
+    lastTickMono = monoNow
     scheduleData = getScheduleData();
     setCountdownerContent()
     setSidebar()
@@ -903,7 +942,6 @@
     try { localStorage.setItem('windowPositionMode', mode); } catch (error) { /* 忽略 */ }
   }
 
-  let lastTickTime = new Date().getTime()
   // 先读取配置，再按启用列表加载插件渲染脚本，最后渲染布局（保证插件组件首次渲染即生效）
   loadScheduleConfig().then(() => loadEnabledPlugins()).then(() => {
     renderComponentLayout()
@@ -925,9 +963,13 @@
   // 每秒补一次 tick：主进程 app-heartbeat 是主驱动，这里作为兜底（主进程
   // 极端卡顿/IPC 堆积时仍能保证时钟走动）。reportWindowBounds 由 ResizeObserver
   // 负责，不再在这里每帧调用。
+  // 计时用单调时钟：若用 Date.now() 做间隔判断，系统时间被回拨后增量会变负，
+  // 兜底秒针会一直停摆到墙上时间追平为止。
+  let lastFallbackMono = performance.now()
   setInterval(() => {
-    if (new Date().getTime() - lastTickTime >= 1000) {
-      lastTickTime = new Date().getTime()
+    const monoNow = performance.now()
+    if (monoNow - lastFallbackMono >= 1000) {
+      lastFallbackMono = monoNow
       tick()
     }
   }, 1000);
@@ -1125,62 +1167,6 @@
     reportWindowBounds()
   }).observe(componentRows)
 
-  function setScheduleDialog() {
-    ipcRenderer.send('dialog', {
-      reply: 'getSelectedClassIndex',
-      options: {
-        title: '更改课表',
-        message: `请选择你要更改的课程序号`,
-        buttons: scheduleData.scheduleArray.map((value, index) => { return `第 ${index + 1} 节: ${scheduleConfig.subject_name[value]}` }),
-        cancelId: -1,
-        defaultId: scheduleData.currentHighlight.index
-      }
-    })
-  }
-
-  ipcRenderer.on('getSelectedClassIndex', (e, arg) => {
-    if (arg.index == -1) return
-    let text = arg.arg.options.buttons[arg.index]
-    let classes = Object.keys(scheduleConfig.subject_name).sort();
-    ipcRenderer.send('dialog', {
-      reply: 'getSelectedChangingClass',
-      index: arg.index,
-      classes: classes,
-      options: {
-        title: '更改课表',
-        message: `将 第 ${arg.index + 1} 节 ${scheduleConfig.subject_name[scheduleData.scheduleArray[arg.index]]} 更改为:`,
-        buttons: classes.map((value) => { return scheduleConfig.subject_name[value] }),
-        cancelId: -1,
-      }
-    })
-  })
-
-  ipcRenderer.on('getSelectedChangingClass', (e, arg) => {
-    if (arg.index == -1) return
-    const displayIndex = arg.arg.index;
-    const selectedClass = arg.arg.classes[arg.index];
-    // 显示序号 → classList 槽位索引：主界面显示顺序来自过滤后的时间表
-    // （提前放学可能裁掉部分节次），按 getScheduleData 输出的 slotMap 映射
-    const slotMap = Array.isArray(scheduleData.slotMap) ? scheduleData.slotMap : null;
-    const slotIndex = slotMap ? slotMap[displayIndex] : displayIndex;
-    const dayIndex = getCurrentDayScheduleIndex();
-    if (!Number.isInteger(slotIndex) || slotIndex < 0 || dayIndex < 0) return
-    // 写入“当天临时调课”覆盖层（不再直接改内存 scheduleConfig，避免污染原始课表）：
-    // 数据由主进程内存保存，关闭软件/重启电脑后不恢复，当天结束后（跨天）自动失效
-    const dateKey = getRuntimeTodayKey();
-    if (!runtimeTempChanges || runtimeTempChanges.date !== dateKey || !Array.isArray(runtimeTempChanges.items)) {
-      runtimeTempChanges = { date: dateKey, items: [] };
-    }
-    const items = runtimeTempChanges.items.filter((item) => !(item && item.dayIndex === dayIndex && item.slotIndex === slotIndex));
-    items.push({ dayIndex: dayIndex, slotIndex: slotIndex, subject: selectedClass });
-    runtimeTempChanges = { date: dateKey, items: items };
-    ipcRenderer.send('set-temp-course-changes', runtimeTempChanges)
-  })
-
-  ipcRenderer.on('openSettingDialog', (e, arg) => {
-    setScheduleDialog()
-  })
-
   // 点击“星期 / 日期”组件角标（小字）：把点击位置一并告知主进程，
   // 让托盘菜单在该位置向下弹出（原先固定在托盘图标处、且在窗口右下角弹出）
   document.addEventListener("click", function (event) {
@@ -1212,7 +1198,9 @@
   // 主进程每秒心跳：窗口被遮挡、屏幕关闭甚至系统休眠期间，
   // 渲染进程自己的 setInterval 可能被 Chromium 节流/挂起，
   // 主进程 IPC 仍会立即派发，保证放学后能准时切到次日课表。
-  ipcRenderer.on('app-heartbeat', () => {
+  ipcRenderer.on('app-heartbeat', (e, mainNow) => {
+    // 主进程（Node）时间跟随系统时间修改，先同步权威时钟再重算
+    syncSystemClock(mainNow)
     tick()
   })
 
@@ -1227,12 +1215,17 @@
     tick(true);
   })
 
-  // ===== 运行时覆盖层恢复（主进程内存） =====
-  // “临时调课 / 提前放学”保存在主进程内存：主窗口刷新（如保存配置后 reload）后
-  // 立即拉回，关闭软件/重启电脑后不恢复；跨天后由各自的日期判断自动失效
+  // ===== 临时覆盖层恢复与即时刷新 =====
+  // 临时调课由主进程按周持久化；提前放学仅保留在主进程内存。
+  // 主窗口刷新后立即拉回，其它窗口修改时通过广播即时重绘。
   ipcRenderer.invoke('get-temp-course-changes').then((value) => {
     runtimeTempChanges = value || null
+    tick(true)
   }).catch(() => {})
+  ipcRenderer.on('temp-course-changes-changed', (e, value) => {
+    runtimeTempChanges = value || null
+    tick(true)
+  })
   ipcRenderer.invoke('get-temp-early-dismissal').then((value) => {
     runtimeEarlyDismissal = value || null
     tick(true)
@@ -1434,9 +1427,9 @@
   ipcRenderer.on('getDayOffset', (e, arg) => {
     if (arg.index === -1) return
       localStorage.setItem('dayOffset', arg.index.toString())
-      localStorage.setItem('setDayOffsetLastDay', new Date().getDay().toString())
+      localStorage.setItem('setDayOffsetLastDay', getSystemNow().getDay().toString())
       dayOffset = arg.index
-      setDayOffsetLastDay = new Date().getDay()
+      setDayOffsetLastDay = getSystemNow().getDay()
       tick(true)
   })
 
@@ -1740,7 +1733,7 @@
       pendingAppLaunches = [];
     }
     pendingAppLaunches = pendingAppLaunches.filter((ev) => Date.now() - ev.at < 60000);
-    const dayOfWeek = new Date().getDay(); // 0=周日
+    const dayOfWeek = getSystemNow().getDay(); // 0=周日
     const isoDow = dayOfWeek === 0 ? 7 : dayOfWeek; // 1=周一..7=周日
     const hl = sd.currentHighlight || {};
     const arr = Array.isArray(sd.scheduleArray) ? sd.scheduleArray : [];

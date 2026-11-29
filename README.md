@@ -21,7 +21,7 @@
 
 以下为 Windows 系统下的使用方法。
 
-- 在右侧 Releases 中下载最新版本并解压，`classSchedule.exe` 为程序主文件。
+- 在右侧 Releases 中下载最新版本并解压，`eSchedule.exe` 为程序主文件。更新时请将压缩包解压并**覆盖到原安装目录**（不要先删除原目录）：更新包不包含 `resources/app/js/settings.js` 与 `resources/app/js/scheduleConfig/`，覆盖后原有的设置与全部课表文件都会保留。
 - 通过系统托盘图标打开软件菜单，可以使用课表配置编辑器、软件设置、课程融合和计时矫正等功能。
 - 在菜单中打开 `课表配置编辑器` 可以直接编辑课程、时间表和每天使用的课表，也可以手动编辑 `resources/app/js/scheduleConfig/` 下的课表 js 文件。
 - 课表文件统一放在 `resources/app/js/scheduleConfig/` 目录中，可以放入多个 `.js` 课表文件；编辑器工具栏左侧可切换当前使用的课表文件，也可对当前文件重命名（重命名/切换后会自动重载课表）。

@@ -254,6 +254,12 @@ body.position-switching .miniCountdown {
     transition: margin .18s ease;
 }
 
+/* 当天没有课程时的占位提示 */
+.noClassPlaceholder {
+    color: var(--col-break);
+    opacity: .9;
+}
+
 .current {
     color: var(--col-current);
 }

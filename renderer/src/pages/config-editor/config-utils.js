@@ -205,12 +205,115 @@ export function sortCardsByTime(cards) {
 }
 
 // 表格/图片导入结果（schedule-import.js 的 parsed）合并进编辑器草稿：
-// - grid 模式（识别到星期表头）：替换每日课表与星期映射；
+// - grid 模式（识别到星期表头）：写入每日课表与星期映射；
 // - single 模式：追加一个新课表分组与课表，不改动星期映射（可在“课表”页分配）。
+// options.mode：
+// - 'merge'：合并到当前课表——保留现有时间表与未涉及的日期，导入的日期按星期覆盖；
+// - 'replace'（默认）：grid 结果整体替换每日课表，用于“作为新课表”的空白底稿。
 // 返回新对象，不修改原 config。
-export function mergeImportedTimetable(config, parsed) {
+export function mergeImportedTimetable(config, parsed, options = {}) {
+  const mode = options.mode === 'merge' ? 'merge' : 'replace';
   const next = JSON.parse(JSON.stringify(config || {}));
   if (!next.timetable || typeof next.timetable !== 'object') next.timetable = {};
+
+  // 写入导入的日期：merge 模式按星期合并，replace 模式整体替换
+  const applyDays = (days) => {
+    if (!days.length) return;
+    if (mode === 'merge') {
+      const dailyClass = Array.isArray(next.daily_class) ? next.daily_class : (next.daily_class = []);
+      const dailySchedule = Array.isArray(next.daily_schedule) && next.daily_schedule.length === 7
+        ? next.daily_schedule.map((index) => (Number.isInteger(Number(index)) ? Number(index) : 0))
+        : (next.daily_schedule = [0, 0, 0, 0, 0, 0, 0]);
+      const parsedDays = Array.isArray(parsed?.days) ? parsed.days : [];
+      days.forEach((day, i) => {
+        const rawDay = Number(parsedDays[i]?.dayOfWeek);
+        if (!Number.isInteger(rawDay) || rawDay < 0 || rawDay > 6) {
+          dailyClass.push(day);
+          return;
+        }
+        let index = dailySchedule[rawDay];
+        // 仅当原条目只被这一天引用时才替换；若多个星期共用一个条目（如默认课表），
+        // 追加新条目并让该星期指向它，避免把其他星期也一起覆盖
+        const shared = dailySchedule.filter((value) => value === index).length > 1;
+        if (!Number.isInteger(index) || index < 0 || index >= dailyClass.length || shared) {
+          index = dailyClass.length;
+          dailyClass.push(day);
+        } else {
+          dailyClass[index] = day;
+        }
+        dailySchedule[rawDay] = index;
+      });
+      next.daily_schedule = dailySchedule;
+      return;
+    }
+    next.daily_class = days;
+    next.daily_schedule = Array.isArray(parsed.dailySchedule) && parsed.dailySchedule.length === 7
+      ? parsed.dailySchedule.map((index) => (Number.isInteger(index) ? index : 0))
+      : [0, 0, 0, 0, 0, 0, 0];
+  };
+
+  // 科目表补全（已有映射不覆盖）；import 可提供键 → 显示名映射（如“语” → “语文”，含教师名）
+  if (!next.subject_name || typeof next.subject_name !== 'object') next.subject_name = {};
+  const providedNames = parsed?.subjectNames && typeof parsed.subjectNames === 'object' ? parsed.subjectNames : {};
+  (Array.isArray(parsed?.subjects) ? parsed.subjects : []).forEach((subject) => {
+    if (subject && !Object.prototype.hasOwnProperty.call(next.subject_name, subject)) {
+      next.subject_name[subject] = providedNames[subject] || subject;
+    }
+  });
+
+  // 多时间表导入（如 ClassIsland 档案中的多份同名时间表）：
+  // 每份时间表独立保存，同名的按 (1)(2)(3) 编号区分，各天引用各自的时间表。
+  const importedTimetables = Array.isArray(parsed?.timetables) ? parsed.timetables : [];
+  if (importedTimetables.length) {
+    const baseNameOf = (item) => String(item?.name || '').trim() || '导入课表';
+    const counts = new Map();
+    importedTimetables.forEach((item) => {
+      const base = baseNameOf(item);
+      counts.set(base, (counts.get(base) || 0) + 1);
+    });
+    const used = new Set(Object.keys(next.timetable));
+    const sequences = new Map();
+    const finalNames = importedTimetables.map((item) => {
+      const base = baseNameOf(item);
+      let name;
+      if (counts.get(base) > 1) {
+        // 重名时间表统一加编号，便于区分（新时间表(1)、新时间表(2)…）
+        const seq = (sequences.get(base) || 0) + 1;
+        sequences.set(base, seq);
+        name = `${base}(${seq})`;
+      } else {
+        name = base;
+      }
+      // 与现有配置中的时间表重名时继续编号
+      if (used.has(name)) {
+        const prefixed = name;
+        let index = 1;
+        while (used.has(`${prefixed}(${index})`)) index += 1;
+        name = `${prefixed}(${index})`;
+      }
+      used.add(name);
+      return name;
+    });
+    importedTimetables.forEach((item, index) => {
+      next.timetable[finalNames[index]] = item?.group && typeof item.group === 'object' ? item.group : {};
+    });
+
+    const days = (Array.isArray(parsed?.days) ? parsed.days : []).map((day) => {
+      const timetableIndex = Number(day?.timetableIndex);
+      const timetableName = Number.isInteger(timetableIndex) && finalNames[timetableIndex]
+        ? finalNames[timetableIndex]
+        : finalNames[0];
+      return {
+        Chinese: String(day?.name || '导入').trim() || '导入',
+        English: String(day?.en || '').trim(),
+        classList: Array.isArray(day?.classList) && day.classList.length ? day.classList : [''],
+        timetable: timetableName,
+      };
+    });
+    applyDays(days);
+    return next;
+  }
+
   let name = String(parsed?.timetableName || '').trim() || '导入课表';
   if (Object.prototype.hasOwnProperty.call(next.timetable, name)) {
     const base = name;
@@ -223,14 +326,6 @@ export function mergeImportedTimetable(config, parsed) {
   }
   next.timetable[name] = parsed?.group && typeof parsed.group === 'object' ? parsed.group : {};
 
-  // 科目表补全（已有映射不覆盖）
-  if (!next.subject_name || typeof next.subject_name !== 'object') next.subject_name = {};
-  (Array.isArray(parsed?.subjects) ? parsed.subjects : []).forEach((subject) => {
-    if (subject && !Object.prototype.hasOwnProperty.call(next.subject_name, subject)) {
-      next.subject_name[subject] = subject;
-    }
-  });
-
   const days = (Array.isArray(parsed?.days) ? parsed.days : []).map((day) => ({
     Chinese: String(day?.name || '导入').trim() || '导入',
     English: String(day?.en || '').trim(),
@@ -238,10 +333,7 @@ export function mergeImportedTimetable(config, parsed) {
     timetable: name,
   }));
   if (parsed?.mode === 'grid' && days.length) {
-    next.daily_class = days;
-    next.daily_schedule = Array.isArray(parsed.dailySchedule) && parsed.dailySchedule.length === 7
-      ? parsed.dailySchedule.map((index) => (Number.isInteger(index) ? index : 0))
-      : [0, 0, 0, 0, 0, 0, 0];
+    applyDays(days);
   } else if (days.length) {
     next.daily_class = Array.isArray(next.daily_class) ? next.daily_class : [];
     next.daily_class = [...next.daily_class, days[0]];

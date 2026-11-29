@@ -57,4 +57,7 @@ export const ICONS = {
   back: '<path d="M14.5 5 8 11.5l6.5 6.5"/>',
   lock: '<rect x="5" y="10.2" width="14" height="9.4" rx="2"/><path d="M8.2 10.2V7.6a3.8 3.8 0 0 1 7.6 0v2.6"/><circle cx="12" cy="14.9" r="1.2" fill="currentColor" stroke="none"/>',
   automation: '<path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/><circle cx="12" cy="12" r="3.2"/>',
+  // 软件设置：软件更新 / 关于
+  update: '<path d="M12 3.5v10"/><path d="M8 9.8 12 13.8l4-4"/><path d="M4 14.8v2.6c0 1.2.9 2.1 2.1 2.1h11.8c1.2 0 2.1-.9 2.1-2.1v-2.6"/>',
+  about: '<circle cx="12" cy="12" r="8.4"/><path d="M12 11v5"/><circle cx="12" cy="7.8" r="1" fill="currentColor" stroke="none"/>',
 };

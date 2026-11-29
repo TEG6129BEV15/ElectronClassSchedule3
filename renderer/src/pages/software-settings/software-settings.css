@@ -1,4 +1,4 @@
-/* ===== 软件设置专属布局 ===== */
+﻿/* ===== 软件设置专属布局 ===== */
 /* 骨架（固定侧栏 + 独立滚动区）由 chrome.css 的 .app-shell 提供，
    这里只保留页面内细节，不再限制整体宽度/重排工具栏。 */
 
@@ -1006,3 +1006,78 @@ input.native-color {
   margin: 6px 8px;
 }
 
+
+/* ===== 软件更新 / 关于 ===== */
+.update-version-row,
+.about-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.update-version-row strong {
+  color: var(--text);
+  font-size: 15px;
+}
+
+.update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.update-error {
+  color: var(--danger);
+}
+
+.update-notes {
+  max-height: 240px;
+  overflow: auto;
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--panel-alt);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.about-card {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.about-logo {
+  flex: 0 0 64px;
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 16px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 30px;
+  font-weight: 600;
+}
+
+.about-meta h2 {
+  margin: 0 0 4px;
+  font-size: 20px;
+}
+
+.about-version {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+}

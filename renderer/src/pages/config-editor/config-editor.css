@@ -504,6 +504,8 @@
 .ce-modal-dialog {
   width: 420px;
   max-width: 100%;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   padding: 22px 24px 20px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -534,8 +536,47 @@
 .ce-modal-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: flex-end;
   gap: 8px;
   margin-top: 14px;
+}
+
+/* 导入弹窗左下角：合并到当前课表 / 作为新课表 */
+.import-target {
+  margin-right: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  align-items: flex-start;
+}
+
+.import-target-option {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  max-width: 230px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.import-target-option input {
+  margin: 3px 0 0;
+  flex-shrink: 0;
+}
+
+.import-target-option strong {
+  display: block;
+  font-weight: 600;
+}
+
+.import-target-option em {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
 }
 
 @media (prefers-color-scheme: dark) {

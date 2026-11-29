@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - '*'
   workflow_dispatch:
 
 permissions:
@@ -47,6 +49,12 @@ jobs:
       - name: Build application (Win10/11)
         run: npm run build
 
+      - name: Keep user data out of package (Win10/11)
+        # 更新包不得包含用户数据，否则覆盖安装会覆盖原有设置与课表
+        run: |
+          Remove-Item -Force "./out/eSchedule-win32-x64/resources/app/js/settings.js" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "./out/eSchedule-win32-x64/resources/app/js/scheduleConfig" -ErrorAction SilentlyContinue
+
       - name: Pack Win10/11 zip
         uses: thedoctor0/zip-release@0.7.5
         with:
@@ -68,6 +76,12 @@ jobs:
       - name: Build application (Win7/8)
         run: npm run build
 
+      - name: Keep user data out of package (Win7/8)
+        # 更新包不得包含用户数据，否则覆盖安装会覆盖原有设置与课表
+        run: |
+          Remove-Item -Force "./out/eSchedule-win32-x64/resources/app/js/settings.js" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "./out/eSchedule-win32-x64/resources/app/js/scheduleConfig" -ErrorAction SilentlyContinue
+
       - name: Pack Win7/8 zip
         uses: thedoctor0/zip-release@0.7.5
         with:
@@ -79,6 +93,8 @@ jobs:
         run: Move-Item -Force "./out/eSchedule-win32-x64/Win7_Win8_ElectronClassSchedule.zip" "artifacts/"
 
       - name: Delete old release
+        # 仅在 main 分支推送时维护滚动的 latest 发布；推送版本 tag 时保留 latest
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: cb80/delrel@latest
         with:
           tag: 'latest'
@@ -87,19 +103,19 @@ jobs:
       - name: Create release and upload assets
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: Latest Release
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest Release' }}
           files: |
             artifacts/Win10_Win11_ElectronClassSchedule.zip
             artifacts/Win7_Win8_ElectronClassSchedule.zip
           body: |
             > 如需下载ECS2.0, 请于[Release: Build Result](https://github.com/aawwaaa/ElectronClassSchedule2/releases/tag/unmarked)下载
             - 点击下方 `ElectronClassSchedule.zip` 即可下载，下载完成后请先解压再运行
-            - 若下载过慢可使用第三方代理下载 [【点我下载】Win7_Win8_ElectronClassSchedule.zip](https://mirror.ghproxy.com/?q=https%3A%2F%2Fgithub.com%2FEnderWolf006%2FElectronClassSchedule%2Freleases%2Fdownload%2Flatest%2FWin7_Win8_ElectronClassSchedule.zip)
-            - 若下载过慢可使用第三方代理下载 [【点我下载】Win10_Win11_ElectronClassSchedule.zip](https://mirror.ghproxy.com/?q=https%3A%2F%2Fgithub.com%2FEnderWolf006%2FElectronClassSchedule%2Freleases%2Fdownload%2Flatest%2FWin10_Win11_ElectronClassSchedule.zip)
+            - 若下载过慢可使用第三方代理下载 [【点我下载】Win7_Win8_ElectronClassSchedule.zip](https://mirror.ghproxy.com/?q=https%3A%2F%2Fgithub.com%2FTEG6129BEV15%2FElectronClassSchedule3%2Freleases%2Fdownload%2Flatest%2FWin7_Win8_ElectronClassSchedule.zip)
+            - 若下载过慢可使用第三方代理下载 [【点我下载】Win10_Win11_ElectronClassSchedule.zip](https://mirror.ghproxy.com/?q=https%3A%2F%2Fgithub.com%2FTEG6129BEV15%2FElectronClassSchedule3%2Freleases%2Fdownload%2Flatest%2FWin10_Win11_ElectronClassSchedule.zip)
             - 推荐使用VSCode编辑配置文件 [【点我下载】Visual Studio Code](https://lsw-fast.lenovo.com.cn/appstore/apps/4970-2024-03-01100059-1709258459745.exe)
             - 欢迎进入官方群交流讨论 [【点我加群】电子课程表QQ交流二群: 914887202](https://qm.qq.com/cgi-bin/qm/qr?k=SL4_VQ9Zmpch-64RbYhKkBtTZ5cNjIZ-N&jump_from=webapi&authKey=kxhiNZcQZwoSC/85e3dPxUsL+kpaLIBmxbrcfRLjSJeH35o0D0a/tHBVYI1as5p1)
-            - 更新日志(请备份好配置文件后整体替换包体):
+            - 更新日志(更新时请将压缩包解压并覆盖到原安装目录，不要删除原目录；`resources/app/js/settings.js` 与 `resources/app/js/scheduleConfig/` 会原样保留):
             - - 2024/2/24: 已更新窗口置顶选项与上课时间倒计时隐藏
             - - 2024/3/09: 已支持课表样式修改，包括字体、透明度、间距等属性修改
             - - 2024/3/17: 已支持课上隐藏课表，课上仅保留小窗倒计时，开机自动启动，鼠标靠近降低透明度
@@ -111,7 +127,7 @@ jobs:
             - - 2024/4/02: 已支持课程简写角标，已支持隐藏星期显示与天数倒计时，优化倒计时字体
             - - 2024/4/04: 已支持切换日程(将今日使用课表日程设置为本周的星期几, 调休用)
             - - 2025/7/02: 已修复与 Linux 版 WPS 叠加显示时已完成课程颜色冲突的问题
-            - - 2026/9/13: 已导入 WithEditor 3.1.0 功能(图形化课表编辑器、软件设置、课程融合等)，并适配 VS 2026 与 Node 24 打包环境
+            - - 2026/9/13: 已导入 WithEditor 3.1.0 功能(图形化课表编辑器、软件设置、课程融合等)
             - - 2026/9/25: 已支持右上角与右侧竖排窗口位置模式；已导入 WithEditor 4.1.2 功能(CSES 导入导出、多周轮换偏移、节次联动)；已修复暗色模式浅色残留、穿透模式下滑动不淡化与行级淡化闪烁
             - - 2026/9/29: 已支持主题包系统，时间线支持原地编辑与缩放，优化倒计时动画与"课上计时"语义
             - - 2026/10/1: 全屏提醒新增 1 秒扩散光效与极端天气/地震预警开关，提醒跨重启去重；主题包扩展、托盘菜单窗口化与图标、拖拽优化
@@ -122,6 +138,7 @@ jobs:
             - - 2026/10/18: 已支持合并、轮播组件(支持多层嵌套)与外观页一列布局、滑动条实时预览、内边距双框；密码保护增强(防结束进程、守护自动重启、程序与课表配置文件防删除改名)
             - - 2026/11/1: 已降低主窗口置顶层级修复 WPS 批注失败；优化光标轮询与渲染层定时器并增加全局异常兜底；打包流程升级 Node 24 + VS 2026 并修复发布产物
             - - 2026/11/15: 课表文件改为 js/scheduleConfig/ 目录管理，支持多课表文件切换与重命名；"次日课表"改为每个课表组件独立设置(始终/放学后/不显示)；时间线可在可视区空档就地添加上课/课间并新增吸附开关，修复空档内已完成课程未置灰；修复课表组件被拉宽后悬浮倒计时三角上移，优化显隐与位移动画的打断表现
+            - - 2026/11/29: 右键菜单新增"窗口存在时隐藏"(仅在开启窗口置顶后可切换)；新增首次启动欢迎向导(外观/组件/偏好分步设置)，向导开始时自动生成并启用默认课表 Deafult.js，无课程时显示"暂无课程"占位；软件设置新增"软件更新"(支持 GitHub 与镜像源)与"关于"页面；图片/节次表导入支持以"午休/中午"为上下分界，按上午/下午开始时间、每节课时长与放学时间推导课表时间；新增从 ClassIsland(CI1/CI2)与 Class Widgets(CW1/CW2)导入课表文件；修复"上课隐藏/课上计时"进度条每秒从头重播的问题；ClassIsland 导入改为保留档案中的全部时间表(重名按 (1)(2)(3) 区分并让每天引用各自时间表)，并加载科目教师名称；导入弹窗新增“合并到当前课表 / 作为新课表”，可选择合并进当前课表文件或另存为新的独立课表文件；更新包不包含 js/settings.js 与 js/scheduleConfig/，覆盖安装会原样保留设置与全部课表
             - 喜欢本项目的话, 点击右上角的Star支持一下作者吧😘
           draft: false
           prerelease: false
