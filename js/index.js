@@ -133,6 +133,22 @@ function setCourseFusion(fusion) {
     };
 }
 
+// 只重新读取课表配置（不动 settings）：组件/课表设置写盘后主窗口热更新用，
+// 不再整页 reload，避免正在播放的布局动画被打断
+async function reloadScheduleConfig() {
+    try {
+        const { ipcRenderer } = require('electron');
+        const loaded = await ipcRenderer.invoke('read-config-file');
+        if (!loaded || !Array.isArray(loaded.daily_class)) return false;
+        scheduleConfig = JSON.parse(JSON.stringify(loaded));
+        window.scheduleConfig = scheduleConfig;
+        return true;
+    } catch (error) {
+        console.error('热更新课表配置失败:', error);
+        return false;
+    }
+}
+
 async function loadScheduleConfig() {
     const fallbackConfig = JSON.parse(JSON.stringify(scheduleConfig));
     const fallbackSettings = JSON.parse(JSON.stringify(settings));

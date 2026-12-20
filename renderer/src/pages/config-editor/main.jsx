@@ -1,11 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, Input, Select } from '@fluentui/react-components';
+import { mergeClasses } from '@fluentui/react-components';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
+import {
+  AddRegular,
+  ArrowDownloadRegular,
+  ArrowSyncRegular,
+  ArrowUploadRegular,
+  BookRegular,
+  CalendarLtrRegular,
+  ClockRegular,
+  NavigationRegular,
+  RenameRegular,
+  SaveRegular,
+} from '@fluentui/react-icons';
+import Select from '../../common/WinSelect.jsx';
 import { AppTheme } from '../../common/theme.jsx';
 import { useThemePack } from '../../common/themePack.js';
 import TitleBar from '../../common/TitleBar.jsx';
+import PageFrame from '../../common/PageFrame.jsx';
 import { ipcRenderer } from '../../common/electron.js';
-import { Svg, ICONS } from '../../common/icons.jsx';
+import { useNavIndicator } from '../../common/navIndicator.js';
 import SubjectPage from './SubjectPage.jsx';
 import TimetablePage from './TimetablePage.jsx';
 import DailyPage from './DailyPage.jsx';
@@ -20,15 +35,53 @@ import {
   sortCardsByTime,
 } from './config-utils.js';
 import { csesToConfig, configToCses } from './cses.js';
-import '../../common/tokens.css';
-import '../../common/chrome.css';
-import './config-editor.css';
+import { useStyles } from './styles.js';
+
+const {
+  Button,
+  Dialog,
+  DialogSurface,
+  DialogBody,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  Field,
+  Input,
+  Nav,
+  NavItem,
+  Radio,
+  RadioGroup,
+  Toolbar,
+  ToolbarButton,
+  ToolbarDivider,
+} = fluentComponents;
 
 const NAV_ITEMS = [
-  { page: 'subject', label: '科目名称', icon: ICONS.subject },
-  { page: 'timetable', label: '时间表', icon: ICONS.timetable },
-  { page: 'daily', label: '课表', icon: ICONS.daily },
+  { page: 'subject', label: '科目名称', icon: <BookRegular /> },
+  { page: 'timetable', label: '时间表', icon: <ClockRegular /> },
+  { page: 'daily', label: '课表', icon: <CalendarLtrRegular /> },
 ];
+
+// 页面标题与说明集中到窗口头部的一行里（标题在左、文件与命令在右），
+// 避免“全局工具栏 + 页面大标题”两层头部。
+const PAGE_META = {
+  subject: { title: '科目名称', intro: '设置每个课程简称对应的完整名称。' },
+  timetable: { title: '时间表', intro: '配置不同日程下的时间段与类型。' },
+  daily: { title: '课表', intro: '新建并编辑静态课表，再设置每天需要加载的课表。' },
+};
+
+// 导入来源：每条一个带描边的可点击卡片（Fluent Button subtle + 自定义底色）
+function ImportOptionButton({ title, desc, onClick }) {
+  const styles = useStyles();
+  return (
+    <Button appearance="subtle" className={styles.importOption} onClick={onClick}>
+      <span className={styles.importOptionText}>
+        <span className={styles.importOptionTitle}>{title}</span>
+        <span className={styles.importOptionDesc}>{desc}</span>
+      </span>
+    </Button>
+  );
+}
 
 // 每天加载配置（daily_rotation_mode 每天轮换模式 / daily_rotation 每天轮换序列）
 // 由本编辑器维护并随“保存到 scheduleConfig.js”一起落盘。旧版在 settings.js 保存
@@ -62,7 +115,16 @@ function applyRotationDefaults(data, settingsData) {
   delete data.multi_rotation_entries;
 }
 
+// Electron 会把主进程抛出的错误包成 "Error invoking remote method 'xxx': Error: 原因"，
+// 弹窗里只显示原因本身
+function ipcErrorMessage(error, fallback) {
+  return String((error && error.message) || '')
+    .replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/, '')
+    .trim() || fallback;
+}
+
 function ConfigEditorApp() {
+  const styles = useStyles();
   const configRef = useRef(null);
   const settingsRef = useRef(null);
   const [, setTick] = useState(0);
@@ -85,13 +147,15 @@ function ConfigEditorApp() {
   const [timingModal, setTimingModal] = useState(null);
   // 课表文件：js/scheduleConfig/ 下的多个 .js 文件，可切换当前生效文件
   const [scheduleFileState, setScheduleFileState] = useState({ files: [], active: '' });
-  // 重命名课表文件弹窗：{ value, error }
+  // 课表文件弹窗：{ mode: 'create' | 'rename', value, error }
   const [fileModal, setFileModal] = useState(null);
   // 保存按钮的临时状态提示：保存成功后按钮文字短暂变为“已保存”，不弹窗、不退出编辑器
   const [saveState, setSaveState] = useState('idle'); // 'idle' | 'saving' | 'saved'
   const saveStateTimerRef = useRef(null);
   // 左侧导航折叠状态持久化
   const [navCollapsed, setNavCollapsed] = useState(() => localStorage.getItem('configEditorNavCollapsed') === '1');
+  // Win11 选中指示条：共享元素，切换时伸长→移动→缩短
+  const { navRef, indicatorRef, setItemRef } = useNavIndicator(activePage, navCollapsed);
   const toggleNav = useCallback(() => {
     setNavCollapsed((prev) => {
       const next = !prev;
@@ -100,6 +164,11 @@ function ConfigEditorApp() {
     });
   }, []);
   const modalInputRef = useRef(null);
+  // 切页时回到内容顶部：上一个页面较高时会保留滚动位置，新页面看起来像“空白”
+  const scrollRef = useRef(null);
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [activePage]);
 
   // 读取 js/scheduleConfig/ 下的课表文件列表与当前生效文件
   const refreshScheduleFiles = useCallback(() => ipcRenderer.invoke('list-schedule-config-files')
@@ -383,21 +452,57 @@ function ConfigEditorApp() {
       });
   };
 
+  // 新建课表文件：默认名避开已有文件（新课表、新课表1…）
+  const openCreateFileModal = () => {
+    const existing = new Set(scheduleFileState.files.map((name) => name.replace(/\.js$/i, '')));
+    let candidate = '新课表';
+    let index = 1;
+    while (existing.has(candidate)) {
+      candidate = `新课表${index}`;
+      index += 1;
+    }
+    setFileModal({ mode: 'create', value: candidate, error: '' });
+  };
+
   const openRenameFileModal = () => {
     if (!scheduleFileState.active) return;
     // 扩展名固定为 .js，输入框只允许修改文件名本身
-    setFileModal({ value: scheduleFileState.active.replace(/\.js$/i, ''), error: '' });
+    setFileModal({ mode: 'rename', value: scheduleFileState.active.replace(/\.js$/i, ''), error: '' });
   };
 
-  // 重命名当前课表文件：只改文件名，内容不动，因此不重新载入草稿
-  const confirmRenameFileModal = () => {
-    const active = scheduleFileState.active;
-    if (!fileModal || !active) return;
+  const confirmFileModal = () => {
+    if (!fileModal) return;
     const name = String(fileModal.value || '').replace(/\.js$/i, '').trim();
     if (!name) {
       setFileModal({ ...fileModal, error: '文件名不能为空' });
       return;
     }
+    // 新建：以当前课表的通用设置（时间源、倒计时样式等）为底稿，清空时间表 / 科目 / 每日课表，
+    // 写成独立文件后切换过去——只保留文件名输入，不额外弹窗。
+    if (fileModal.mode === 'create') {
+      ipcRenderer.invoke('create-schedule-config-file', createStandaloneScheduleBase(), name, { exact: true })
+        .then(() => {
+          // 文件已建成即关闭弹窗，避免后续载入异常时用户重试撞上“同名已存在”
+          setFileModal(null);
+          return Promise.all([
+            refreshScheduleFiles(),
+            ipcRenderer.invoke('read-config-file'),
+          ]).then(([, data]) => {
+            if (data && typeof data === 'object') initFromConfig(data);
+          }).catch((error) => {
+            console.error(error);
+            alert(`新课表已创建，但载入失败：${ipcErrorMessage(error, '未知错误')}`);
+          });
+        })
+        .catch((error) => {
+          console.error(error);
+          setFileModal((prev) => (prev ? { ...prev, error: ipcErrorMessage(error, '新建失败') } : prev));
+        });
+      return;
+    }
+    // 重命名当前课表文件：只改文件名，内容不动，因此不重新载入草稿
+    const active = scheduleFileState.active;
+    if (!active) return;
     ipcRenderer.invoke('rename-schedule-config-file', active, name)
       .then((next) => {
         setFileModal(null);
@@ -410,7 +515,7 @@ function ConfigEditorApp() {
       })
       .catch((error) => {
         console.error(error);
-        setFileModal((prev) => (prev ? { ...prev, error: error.message || '重命名失败' } : prev));
+        setFileModal((prev) => (prev ? { ...prev, error: ipcErrorMessage(error, '重命名失败') } : prev));
       });
   };
 
@@ -607,73 +712,104 @@ function ConfigEditorApp() {
     }
   }, [nameModal]);
 
+  // 左侧导航：Fluent Nav 负责选中项、指示条与键盘导航
+  const handleNavSelect = (_event, data) => {
+    if (typeof data?.value === 'string') setActivePage(data.value);
+  };
+
   return (
     <>
       <TitleBar title="课表配置编辑器" />
-      <div className={`app ce-app app-shell${navCollapsed ? ' nav-collapsed' : ''}`}>
-        <aside className="nav-sidebar">
-          <div className="nav-rail-top">
-            <button
-              type="button"
-              className="nav-toggle"
+      <div className={styles.shell}>
+        <aside className={mergeClasses(styles.sidebar, navCollapsed && styles.sidebarCollapsed)}>
+          <div className={styles.railTop}>
+            <Button
+              appearance="subtle"
+              icon={<NavigationRegular />}
               title={navCollapsed ? '展开菜单' : '折叠菜单'}
               aria-label={navCollapsed ? '展开菜单' : '折叠菜单'}
               onClick={toggleNav}
-            >
-              <Svg size={18} viewBox="0 0 20 20" html={ICONS.menu} strokeWidth={1.6} />
-            </button>
-            <span className="nav-rail-brand">配置</span>
+            />
           </div>
-          <nav className="nav-list">
+          <Nav
+            ref={navRef}
+            className={styles.navScroll}
+            selectedValue={activePage}
+            onNavItemSelect={handleNavSelect}
+            density="small"
+          >
+            <span ref={indicatorRef} className={styles.navIndicator} aria-hidden="true" />
             {NAV_ITEMS.map((item) => (
-              <button
-                type="button"
+              <NavItem
                 key={item.page}
-                className={`nav-item${activePage === item.page ? ' active' : ''}`}
+                ref={setItemRef(item.page)}
+                value={item.page}
+                icon={item.icon}
                 title={item.label}
-                onClick={() => setActivePage(item.page)}
+                className={mergeClasses(styles.navItem, navCollapsed && styles.navItemCollapsed)}
               >
-                <Svg size={18} viewBox="0 0 20 20" html={item.icon} />
-                <span className="nav-label">{item.label}</span>
-              </button>
+                {navCollapsed ? undefined : item.label}
+              </NavItem>
             ))}
-          </nav>
+          </Nav>
         </aside>
 
-        <div className="shell-body">
-          <div className="toolbar-sticky">
-            <label className="schedule-file-field">
-              <span>课表文件</span>
-              <Select
-                aria-label="课表文件"
-                value={scheduleFileState.active}
-                onChange={switchScheduleFile}
-                disabled={scheduleFileState.files.length === 0}
-              >
-                {scheduleFileState.files.map((name) => (
-                  <option key={name} value={name}>{name}</option>
-                ))}
-              </Select>
-            </label>
-            <Button onClick={openRenameFileModal} disabled={!scheduleFileState.active}>重命名</Button>
-            <Button onClick={reloadConfig}>刷新配置</Button>
-            <Button onClick={() => setImportModalOpen(true)}>导入</Button>
-            <Button onClick={exportToCses}>导出为 CSES</Button>
-            <Button
-              className="win-primary"
-              appearance="primary"
-              disabled={saveState === 'saving'}
-              onClick={saveConfig}
-            >
-              {saveState === 'saved' ? '已保存' : saveState === 'saving' ? '保存中…' : `保存到 ${scheduleFileState.active || '课表文件'}`}
-            </Button>
-          </div>
-          <div className="shell-scroll">
-            <main className="main-content">
-            <div className={`ce-page${activePage === 'subject' ? ' active' : ''}`}>
-              <SubjectPage rows={subjectRows} onChange={setSubjectRows} />
+        <div className={styles.main}>
+          <div className={styles.headerBar}>
+            <div className={styles.headerTitles}>
+              <h1 className={styles.pageTitle}>{PAGE_META[activePage].title}</h1>
+              <p className={styles.pageIntro}>{PAGE_META[activePage].intro}</p>
             </div>
-            <div className={`ce-page${activePage === 'timetable' ? ' active' : ''}`}>
+            <div className={styles.headerTools}>
+              <Field className={styles.fileField} label="课表文件">
+                <Select
+                  aria-label="课表文件"
+                  value={scheduleFileState.active}
+                  onChange={switchScheduleFile}
+                  disabled={scheduleFileState.files.length === 0}
+                >
+                  {scheduleFileState.files.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </Select>
+              </Field>
+              <Toolbar className={styles.toolbar} aria-label="课表配置操作">
+                <ToolbarButton
+                  appearance="subtle"
+                  icon={<AddRegular />}
+                  onClick={openCreateFileModal}
+                >
+                  新建
+                </ToolbarButton>
+                <ToolbarButton
+                  appearance="subtle"
+                  icon={<RenameRegular />}
+                  onClick={openRenameFileModal}
+                  disabled={!scheduleFileState.active}
+                >
+                  重命名
+                </ToolbarButton>
+                <ToolbarButton appearance="subtle" icon={<ArrowSyncRegular />} title="刷新配置" onClick={reloadConfig}>刷新</ToolbarButton>
+                <ToolbarButton appearance="subtle" icon={<ArrowUploadRegular />} onClick={() => setImportModalOpen(true)}>导入</ToolbarButton>
+                <ToolbarButton appearance="subtle" icon={<ArrowDownloadRegular />} title="导出为 CSES" onClick={exportToCses}>导出</ToolbarButton>
+                <ToolbarDivider />
+                <ToolbarButton
+                  appearance="primary"
+                  icon={<SaveRegular />}
+                  title={`保存到 ${scheduleFileState.active || '课表文件'}`}
+                  disabled={saveState === 'saving'}
+                  onClick={saveConfig}
+                >
+                  {saveState === 'saved' ? '已保存' : saveState === 'saving' ? '保存中…' : '保存'}
+                </ToolbarButton>
+              </Toolbar>
+            </div>
+          </div>
+          <div className={styles.scroll} ref={scrollRef}>
+            <PageFrame active={activePage === 'subject'}>
+              <SubjectPage rows={subjectRows} onChange={setSubjectRows} />
+            </PageFrame>
+            <PageFrame active={activePage === 'timetable'}>
               <TimetablePage
                 groupNames={groupNames}
                 activeName={activeTimetableName}
@@ -684,12 +820,8 @@ function ConfigEditorApp() {
                 onRenameGroup={openRenameTimetableModal}
                 invalidIndexes={invalidIndexes}
               />
-            </div>
-            <div className={`ce-page${activePage === 'daily' ? ' active' : ''}`}>
-              <div className="page-header">
-                <h2>课表</h2>
-                <p>新建并编辑静态课表，再设置每天需要加载的课表。</p>
-              </div>
+            </PageFrame>
+            <PageFrame active={activePage === 'daily'}>
               <DailyPage
                 config={config}
                 bump={bump}
@@ -700,185 +832,153 @@ function ConfigEditorApp() {
                 onDeleteDay={deleteDayCard}
                 onAddSlot={addSlotToDay}
               />
-            </div>
-            </main>
+            </PageFrame>
           </div>
         </div>
       </div>
 
-      {importModalOpen && (
-        <div
-          className="ce-modal-overlay"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) setImportModalOpen(false); }}
-        >
-          <div className="ce-modal-dialog import-dialog" role="dialog" aria-modal="true">
-            <h3 className="ce-modal-title">导入</h3>
-            <p className="field-help">请选择导入来源，以及导入方式。</p>
-            <div className="import-options">
-              <button
-                type="button"
-                className="import-option"
-                onClick={() => { setImportModalOpen(false); importConfig(); }}
-              >
-                <strong>从 Class Schedule 导入</strong>
-                <span>导入其他 Class Schedule 实例的课表 js 配置文件。</span>
-              </button>
-              <button
-                type="button"
-                className="import-option"
-                onClick={() => { setImportModalOpen(false); importFromCses(); }}
-              >
-                <strong>从 CSES 导入</strong>
-                <span>导入 CSES 通用课表交换文件（YAML / JSON，ClassIsland、奶酪课程表等支持）。</span>
-              </button>
-              <button
-                type="button"
-                className="import-option"
-                onClick={() => {
-                  setImportModalOpen(false);
-                  setTimingModal({ morningStart: '08:00', afternoonStart: '14:00', duration: 45, endTime: '17:30' });
-                }}
-              >
-                <strong>从表格 / 图片导入</strong>
-                <span>支持 Excel（xlsx / xls）、CSV 表格，或课表截图（使用 Windows OCR 识别，图片结果可能有误需核对）。无分钟时间的课表会按“午休/中午”分界推导上课时间。</span>
-              </button>
-              <button
-                type="button"
-                className="import-option"
-                onClick={() => { setImportModalOpen(false); importFromExternal('classisland', '1'); }}
-              >
-                <strong>从 ClassIsland 导入（CI1）</strong>
-                <span>导入 ClassIsland 1.x 的档案 JSON（Default.json 等）。</span>
-              </button>
-              <button
-                type="button"
-                className="import-option"
-                onClick={() => { setImportModalOpen(false); importFromExternal('classisland', '2'); }}
-              >
-                <strong>从 ClassIsland 导入（CI2）</strong>
-                <span>导入 ClassIsland 2.x 的档案 JSON。</span>
-              </button>
-              <button
-                type="button"
-                className="import-option"
-                onClick={() => { setImportModalOpen(false); importFromExternal('classwidgets', '1'); }}
-              >
-                <strong>从 Class Widgets 导入（CW1）</strong>
-                <span>导入 Class Widgets 1.x 的课表文件（含 part / timeline / schedule）。</span>
-              </button>
-              <button
-                type="button"
-                className="import-option"
-                onClick={() => { setImportModalOpen(false); importFromExternal('classwidgets', '2'); }}
-              >
-                <strong>从 Class Widgets 导入（CW2）</strong>
-                <span>导入 Class Widgets 2 的课表文件（含 subjects / days）。</span>
-              </button>
-            </div>
-            <div className="ce-modal-actions">
-              <div className="import-target" role="radiogroup" aria-label="导入方式">
-                <label className="import-target-option">
-                  <input
-                    type="radio"
-                    name="import-target"
-                    value="merge"
-                    checked={importTarget === 'merge'}
-                    onChange={() => setImportTarget('merge')}
-                  />
-                  <span>
-                    <strong>合并到当前课表</strong>
-                    <em>导入内容合并进当前正在编辑的课表文件</em>
-                  </span>
-                </label>
-                <label className="import-target-option">
-                  <input
-                    type="radio"
-                    name="import-target"
-                    value="new"
-                    checked={importTarget === 'new'}
-                    onChange={() => setImportTarget('new')}
-                  />
-                  <span>
-                    <strong>作为新课表</strong>
-                    <em>新建独立课表文件并切换，未保存的修改会丢失</em>
-                  </span>
-                </label>
+      <Dialog
+        open={importModalOpen}
+        onOpenChange={(_event, data) => { if (!data.open) setImportModalOpen(false); }}
+      >
+        <DialogSurface className={styles.dialogSurface}>
+          <DialogBody>
+            <DialogTitle>导入</DialogTitle>
+            <DialogContent className={styles.dialogContent}>
+              <div className={styles.importOptions}>
+                <ImportOptionButton
+                  title="从 Class Schedule 导入"
+                  desc="导入其他 Class Schedule 实例的课表 js 配置文件。"
+                  onClick={() => { setImportModalOpen(false); importConfig(); }}
+                />
+                <ImportOptionButton
+                  title="从 CSES 导入"
+                  desc="导入 CSES 通用课表交换文件（YAML / JSON，ClassIsland、奶酪课程表等支持）。"
+                  onClick={() => { setImportModalOpen(false); importFromCses(); }}
+                />
+                <ImportOptionButton
+                  title="从表格 / 图片导入"
+                  desc="支持 Excel（xlsx / xls）、CSV 表格，或课表截图（使用 Windows OCR 识别，图片结果可能有误需核对）。无分钟时间的课表会按“午休/中午”分界推导上课时间。"
+                  onClick={() => {
+                    setImportModalOpen(false);
+                    setTimingModal({ morningStart: '08:00', afternoonStart: '14:00', duration: 45, endTime: '17:30' });
+                  }}
+                />
+                <ImportOptionButton
+                  title="从 ClassIsland 导入（CI1）"
+                  desc="导入 ClassIsland 1.x 的档案 JSON（Default.json 等）。"
+                  onClick={() => { setImportModalOpen(false); importFromExternal('classisland', '1'); }}
+                />
+                <ImportOptionButton
+                  title="从 ClassIsland 导入（CI2）"
+                  desc="导入 ClassIsland 2.x 的档案 JSON。"
+                  onClick={() => { setImportModalOpen(false); importFromExternal('classisland', '2'); }}
+                />
+                <ImportOptionButton
+                  title="从 Class Widgets 导入（CW1）"
+                  desc="导入 Class Widgets 1.x 的课表文件（含 part / timeline / schedule）。"
+                  onClick={() => { setImportModalOpen(false); importFromExternal('classwidgets', '1'); }}
+                />
+                <ImportOptionButton
+                  title="从 Class Widgets 导入（CW2）"
+                  desc="导入 Class Widgets 2 的课表文件（含 subjects / days）。"
+                  onClick={() => { setImportModalOpen(false); importFromExternal('classwidgets', '2'); }}
+                />
               </div>
-              <Button onClick={() => setImportModalOpen(false)}>取消</Button>
-            </div>
-          </div>
-        </div>
-      )}
+              <RadioGroup
+                className={styles.importTargetGroup}
+                aria-label="导入方式"
+                value={importTarget}
+                onChange={(_event, data) => setImportTarget(data.value)}
+              >
+                <Radio
+                  value="merge"
+                  label={(
+                    <span className={styles.importTargetLabel}>
+                      <span className={styles.importTargetTitle}>合并到当前课表</span>
+                      <span className={styles.importTargetDesc}>导入内容合并进当前正在编辑的课表文件</span>
+                    </span>
+                  )}
+                />
+                <Radio
+                  value="new"
+                  label={(
+                    <span className={styles.importTargetLabel}>
+                      <span className={styles.importTargetTitle}>作为新课表</span>
+                      <span className={styles.importTargetDesc}>新建独立课表文件并切换，未保存的修改会丢失</span>
+                    </span>
+                  )}
+                />
+              </RadioGroup>
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setImportModalOpen(false)}>取消</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
 
-      {timingModal && (
-        <div
-          className="ce-modal-overlay"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) setTimingModal(null); }}
-        >
-          <div
-            className="ce-modal-dialog"
-            role="dialog"
-            aria-modal="true"
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                setTimingModal(null);
-              }
-            }}
-          >
-            <h3 className="ce-modal-title">推导上课时间</h3>
-            <p className="field-help">
-              表格或图片中没有分钟时间（只有节次和科目）时，以“午休/中午”作为上下午分界，
-              按下面的设置生成时间表。含有明确时间的表格会直接使用表格中的时间。
-            </p>
-            <div className="field">
-              <label htmlFor="ceTimingMorning">上午开始时间</label>
-              <Input
-                id="ceTimingMorning"
-                type="time"
-                step="60"
-                value={timingModal.morningStart}
-                onChange={(event) => setTimingModal({ ...timingModal, morningStart: event.target.value })}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="ceTimingAfternoon">下午开始时间</label>
-              <Input
-                id="ceTimingAfternoon"
-                type="time"
-                step="60"
-                value={timingModal.afternoonStart}
-                onChange={(event) => setTimingModal({ ...timingModal, afternoonStart: event.target.value })}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="ceTimingDuration">每节课持续时间（分钟）</label>
-              <Input
-                id="ceTimingDuration"
-                type="number"
-                min="15"
-                max="120"
-                value={String(timingModal.duration)}
-                onChange={(event) => setTimingModal({ ...timingModal, duration: event.target.value })}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="ceTimingEnd">放学时间（最后一节下课）</label>
-              <Input
-                id="ceTimingEnd"
-                type="time"
-                step="60"
-                value={timingModal.endTime}
-                onChange={(event) => setTimingModal({ ...timingModal, endTime: event.target.value })}
-              />
-            </div>
-            <p className="field-help">放学时间用于推算课间休息；如果与课程节数不匹配，将按 10 分钟课间处理。</p>
-            <div className="ce-modal-actions">
-              <Button onClick={() => setTimingModal(null)}>取消</Button>
+      <Dialog
+        open={Boolean(timingModal)}
+        onOpenChange={(_event, data) => { if (!data.open) setTimingModal(null); }}
+      >
+        <DialogSurface className={styles.dialogSurface}>
+          <DialogBody>
+            <DialogTitle>推导上课时间</DialogTitle>
+            <DialogContent className={styles.dialogContent}>
+              <p className={styles.fieldHelp}>
+                表格或图片中没有分钟时间（只有节次和科目）时，以“午休/中午”作为上下午分界，
+                按下面的设置生成时间表。含有明确时间的表格会直接使用表格中的时间。
+              </p>
+              {timingModal && (
+                <>
+                  <Field label="上午开始时间">
+                    <Input
+                      className={styles.wideControl}
+                      type="time"
+                      step="60"
+                      value={timingModal.morningStart}
+                      onChange={(event) => setTimingModal({ ...timingModal, morningStart: event.target.value })}
+                    />
+                  </Field>
+                  <Field label="下午开始时间">
+                    <Input
+                      className={styles.wideControl}
+                      type="time"
+                      step="60"
+                      value={timingModal.afternoonStart}
+                      onChange={(event) => setTimingModal({ ...timingModal, afternoonStart: event.target.value })}
+                    />
+                  </Field>
+                  <Field label="每节课持续时间（分钟）">
+                    <Input
+                      className={styles.wideControl}
+                      type="number"
+                      min="15"
+                      max="120"
+                      value={String(timingModal.duration)}
+                      onChange={(event) => setTimingModal({ ...timingModal, duration: event.target.value })}
+                    />
+                  </Field>
+                  <Field label="放学时间（最后一节下课）">
+                    <Input
+                      className={styles.wideControl}
+                      type="time"
+                      step="60"
+                      value={timingModal.endTime}
+                      onChange={(event) => setTimingModal({ ...timingModal, endTime: event.target.value })}
+                    />
+                  </Field>
+                </>
+              )}
+              <p className={styles.fieldHelp}>放学时间用于推算课间休息；如果与课程节数不匹配，将按 10 分钟课间处理。</p>
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setTimingModal(null)}>取消</Button>
               <Button
-                className="win-primary"
                 appearance="primary"
                 onClick={() => {
+                  if (!timingModal) return;
                   const timing = { ...timingModal, duration: Number(timingModal.duration) || 45 };
                   setTimingModal(null);
                   importFromTableOrImage(timing);
@@ -886,87 +986,93 @@ function ConfigEditorApp() {
               >
                 选择文件并导入
               </Button>
-            </div>
-          </div>
-        </div>
-      )}
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
 
-      {nameModal && (
-        <div
-          className="ce-modal-overlay"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) closeNameModal(); }}
+      <Dialog
+        open={Boolean(nameModal)}
+        onOpenChange={(_event, data) => { if (!data.open) closeNameModal(); }}
+      >
+        <DialogSurface
+          className={styles.dialogSurface}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              closeNameModal();
+            } else if (event.key === 'Enter') {
+              event.preventDefault();
+              confirmNameModal();
+            }
+          }}
         >
-          <div
-            className="ce-modal-dialog"
-            role="dialog"
-            aria-modal="true"
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                closeNameModal();
-              } else if (event.key === 'Enter') {
-                event.preventDefault();
-                confirmNameModal();
-              }
-            }}
-          >
-            <h3 className="ce-modal-title">{nameModal.mode === 'add' ? '新增时间表' : '重命名时间表'}</h3>
-            <div className="field">
-              <label htmlFor="ceTimetableName">时间表名称</label>
-              <Input
-                id="ceTimetableName"
-                ref={modalInputRef}
-                value={nameModal.value}
-                onChange={(event) => setNameModal({ ...nameModal, value: event.target.value, error: '' })}
-              />
-            </div>
-            <div className="ce-modal-error" aria-live="polite">{nameModal.error}</div>
-            <div className="ce-modal-actions">
-              <Button onClick={closeNameModal}>取消</Button>
-              <Button className="win-primary" appearance="primary" onClick={confirmNameModal}>确定</Button>
-            </div>
-          </div>
-        </div>
-      )}
+          <DialogBody>
+            <DialogTitle>{nameModal?.mode === 'add' ? '新增时间表' : '重命名时间表'}</DialogTitle>
+            <DialogContent className={styles.dialogContent}>
+              {nameModal && (
+                <>
+                  <Field label="时间表名称">
+                    <Input
+                      className={styles.wideControl}
+                      ref={modalInputRef}
+                      value={nameModal.value}
+                      onChange={(event) => setNameModal({ ...nameModal, value: event.target.value, error: '' })}
+                    />
+                  </Field>
+                  <div className={styles.modalError} aria-live="polite">{nameModal.error}</div>
+                </>
+              )}
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={closeNameModal}>取消</Button>
+              <Button appearance="primary" onClick={confirmNameModal}>确定</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
 
-      {fileModal && (
-        <div
-          className="ce-modal-overlay"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) setFileModal(null); }}
+      <Dialog
+        open={Boolean(fileModal)}
+        onOpenChange={(_event, data) => { if (!data.open) setFileModal(null); }}
+      >
+        <DialogSurface
+          className={styles.dialogSurface}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setFileModal(null);
+            } else if (event.key === 'Enter') {
+              event.preventDefault();
+              confirmFileModal();
+            }
+          }}
         >
-          <div
-            className="ce-modal-dialog"
-            role="dialog"
-            aria-modal="true"
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                setFileModal(null);
-              } else if (event.key === 'Enter') {
-                event.preventDefault();
-                confirmRenameFileModal();
-              }
-            }}
-          >
-            <h3 className="ce-modal-title">重命名课表文件</h3>
-            <div className="field">
-              <label htmlFor="ceScheduleFileName">文件名</label>
-              <Input
-                id="ceScheduleFileName"
-                autoFocus
-                contentAfter=".js"
-                value={fileModal.value}
-                onChange={(event) => setFileModal({ ...fileModal, value: event.target.value.replace(/\.js$/i, ''), error: '' })}
-              />
-            </div>
-            <div className="ce-modal-error" aria-live="polite">{fileModal.error}</div>
-            <div className="ce-modal-actions">
-              <Button onClick={() => setFileModal(null)}>取消</Button>
-              <Button className="win-primary" appearance="primary" onClick={confirmRenameFileModal}>确定</Button>
-            </div>
-          </div>
-        </div>
-      )}
+          <DialogBody>
+            <DialogTitle>{fileModal?.mode === 'create' ? '新建课表文件' : '重命名课表文件'}</DialogTitle>
+            <DialogContent className={styles.dialogContent}>
+              {fileModal && (
+                <>
+                  <Field label="文件名">
+                    <Input
+                      className={styles.wideControl}
+                      autoFocus
+                      contentAfter=".js"
+                      value={fileModal.value}
+                      onChange={(event) => setFileModal({ ...fileModal, value: event.target.value.replace(/\.js$/i, ''), error: '' })}
+                    />
+                  </Field>
+                  <div className={styles.modalError} aria-live="polite">{fileModal.error}</div>
+                </>
+              )}
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setFileModal(null)}>取消</Button>
+              <Button appearance="primary" onClick={confirmFileModal}>确定</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
     </>
   );
 }

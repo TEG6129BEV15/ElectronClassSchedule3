@@ -12,6 +12,92 @@ const Store = require('electron-store');
 const { DisableMinimize } = require('electron-disable-minimize');
 const store = new Store();
 
+// ===== 浅色 Mica 调色板：从壁纸主色相推导浅色基底（换壁纸自动跟随） =====
+// 只提取色相与大致饱和度，再归一化到高明度、中低饱和的安全区间；
+// 不写死任何颜色，深色模式不使用这里的值。
+function hslHex(hue, saturation, lightness) {
+    const h = ((hue % 360) + 360) % 360 / 360;
+    const s = Math.max(0, Math.min(100, saturation)) / 100;
+    const l = Math.max(0, Math.min(100, lightness)) / 100;
+    const k = (n) => (n + h * 12) % 12;
+    const a = s * Math.min(l, 1 - l);
+    const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+    const to = (x) => Math.round(x * 255).toString(16).padStart(2, '0');
+    return `#${to(f(0))}${to(f(8))}${to(f(4))}`;
+}
+
+let wallpaperPaletteCache = { key: '', value: null };
+
+function readWallpaperPalette() {
+    const fallback = { hue: 210, saturation: 18, lightness: 91, bg: '#EDF0F3' };
+    try {
+        let wallpaperPath = '';
+        try {
+            const output = require('child_process').execFileSync(
+                'reg',
+                ['query', 'HKCU\\Control Panel\\Desktop', '/v', 'WallPaper'],
+                { encoding: 'utf8', windowsHide: true }
+            );
+            const match = /WallPaper\s+REG_SZ\s+(.+)/i.exec(output);
+            wallpaperPath = match ? match[1].trim() : '';
+        } catch (error) { /* 读取注册表失败时用兜底 */ }
+        if (!wallpaperPath || !fs.existsSync(wallpaperPath)) return fallback;
+        const stat = fs.statSync(wallpaperPath);
+        const cacheKey = `${wallpaperPath}:${stat.mtimeMs}`;
+        if (wallpaperPaletteCache.key === cacheKey && wallpaperPaletteCache.value) {
+            return wallpaperPaletteCache.value;
+        }
+        const image = nativeImage.createFromPath(wallpaperPath);
+        if (image.isEmpty()) return fallback;
+        const small = image.resize({ width: 48, height: 48, quality: 'good' });
+        const { width, height } = small.getSize();
+        const bitmap = small.getBitmap(); // BGRA
+        let sumX = 0;
+        let sumY = 0;
+        let sumSat = 0;
+        let sumLight = 0;
+        let count = 0;
+        for (let i = 0; i < width * height; i += 1) {
+            const b = bitmap[i * 4] / 255;
+            const g = bitmap[i * 4 + 1] / 255;
+            const r = bitmap[i * 4 + 2] / 255;
+            const max = Math.max(r, g, b);
+            const min = Math.min(r, g, b);
+            const l = (max + min) / 2;
+            // 跳过过暗/过亮像素，避免黑边与高光把色相带偏
+            if (l < 0.12 || l > 0.95) continue;
+            const d = max - min;
+            const s = d === 0 ? 0 : (l > 0.5 ? d / (2 - max - min) : d / (max + min));
+            if (s < 0.08) continue;
+            let h;
+            if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+            else if (max === g) h = ((b - r) / d + 2) / 6;
+            else h = ((r - g) / d + 4) / 6;
+            h *= Math.PI * 2;
+            // 按饱和度加权求环形平均色相，弱化局部脏块的影响
+            sumX += Math.cos(h) * s;
+            sumY += Math.sin(h) * s;
+            sumSat += s;
+            sumLight += l;
+            count += 1;
+        }
+        if (!count) return fallback;
+        let hue = Math.atan2(sumY, sumX) * 180 / Math.PI;
+        if (hue < 0) hue += 360;
+        const avgSat = sumSat / count;
+        // 归一化：明度落在 88~93，饱和度收敛到 25~45 的清新区间
+        const saturation = Math.min(45, Math.max(25, Math.round(avgSat * 100 * 0.9)));
+        const lightness = 90;
+        const palette = { hue: Math.round(hue), saturation, lightness, bg: hslHex(hue, saturation, lightness) };
+        wallpaperPaletteCache = { key: cacheKey, value: palette };
+        return palette;
+    } catch (error) {
+        return fallback;
+    }
+}
+
+ipcMain.handle('wallpaper-palette', () => readWallpaperPalette());
+
 // ===== 全局异常兜底：主进程未捕获异常/拒绝不应导致整个程序崩溃退出 =====
 process.on('uncaughtException', (error) => {
     console.error('[main] uncaughtException:', error);
@@ -60,6 +146,12 @@ let courseFusionWin = undefined;
 let earlyDismissalWin = undefined;
 let tempAdjustWin = undefined;
 let tempAdjustOpening = false;
+// 应用是否正在真正退出（before-quit 触发后为 true）。主窗口常驻托盘，
+// 仅在此时才允许窗口 close，避免 Alt+F4 等用户关闭把主界面销毁后无法恢复。
+let isAppQuitting = false;
+// 主窗口心跳 / 光标轮询定时器：重建主窗口前先清掉，避免重复定时器叠加
+let mainHeartbeatTimer = null;
+let mainCursorTimer = null;
 
 // ===== 临时覆盖层 =====
 // - 临时调课：持久化到 userData（带周一日期键），本周内重启软件/系统都保持，
@@ -220,7 +312,7 @@ const createWindow = () => {
     // 按位置模式确定初始 bounds（top/top-right 全宽置顶，right 贴右垂直居中）；
     // 渲染层加载后会异步测量内容并再次上报精确尺寸
     const initialPositionMode = readWindowPositionMode();
-    win = new BrowserWindow({
+    const mainWindowOptions = {
         ...getMainWindowBounds(initialPositionMode, null),
         frame: false,
         transparent: true,
@@ -242,8 +334,17 @@ const createWindow = () => {
             // “次日课表”等跨时间点的界面长时间不刷新；关闭后台/遮挡节流。
             backgroundThrottling: false
         },
-    })
+    };
+    // 主窗口保持透明窗口 + 渲染层 CSS 液态玻璃：
+    // 系统材质（Mica/亚克力）只能整窗铺满，会盖住窗口下方的内容、并让组件无法分开，
+    // 因此这里不用系统材质。
+    win = new BrowserWindow(mainWindowOptions);
     win.__positionMode = initialPositionMode;
+    // 主窗口常驻托盘：Alt+F4 等用户发起的关闭不应销毁窗口（否则主界面消失且无法恢复）。
+    // 仅在应用真正退出（before-quit 已触发，isAppQuitting=true）时才允许关闭。
+    win.on('close', (e) => {
+        if (!isAppQuitting) e.preventDefault();
+    });
     win.setIgnoreMouseEvents(true, { forward: true });
     // win.webContents.openDevTools()
     win.loadFile('index.html')
@@ -289,14 +390,16 @@ const createWindow = () => {
         })
     }
     if (process.platform === 'win32') win.hookWindowMessage(0x001e, syncWindowsClock)
-    setInterval(heartbeat, 1000)
+    if (mainHeartbeatTimer) { clearInterval(mainHeartbeatTimer); mainHeartbeatTimer = null; }
+    mainHeartbeatTimer = setInterval(heartbeat, 1000)
     // 光标轮询驱动行级淡化：forward 穿透模式下转发的 mousemove 事件不可靠
     // （有概率长时间收不到，刚启动时尤其明显），渲染进程无法稳定感知光标。
     // 主进程每 50ms 上报光标相对窗口的位置。
     // hit-test 增加 30px margin：穿透模式下 GetCursorPos 可能因系统 hit-test
     // 延迟而返回窗口 rect 外的坐标，扩大检测区域确保滑动经过时也能命中。
     let lastCursorState = { inside: false, x: -1, y: -1 }
-    setInterval(() => {
+    if (mainCursorTimer) { clearInterval(mainCursorTimer); mainCursorTimer = null; }
+    mainCursorTimer = setInterval(() => {
         if (!win || win.isDestroyed()) return
         const point = screen.getCursorScreenPoint()
         const bounds = win.getBounds()
@@ -841,6 +944,194 @@ ipcMain.handle('list-plugins', async () => {
     return { plugins, dir: PLUGINS_DIR };
 })
 
+// ===== 字体枚举（软件设置 → 外观 → 字体） =====
+// 内置字体沿用 css/style.css 里的四个别名（JETB/YouYuan/Ali/Sou），旧默认值与主题包
+// 都不受影响；font 文件夹里额外放入的字体用文件自带的家族名注册，外观页可直接选用。
+// 系统字体扫描只读字体文件的 name 表，不整文件读取，结果缓存在主进程里。
+const BUNDLED_FONT_ALIASES = {
+    'JETBRAINSMONO-BOLD.TTF': 'JETB',
+    'SIMYOU.TTF': 'YouYuan',
+    'AlimamaDongFangDaKai.TTF': 'Ali',
+    'SourceHanSansCN-Bold.otf': 'Sou',
+};
+// 内置字体在设置页里显示的名字（字体文件自带的英文家族名太长或不好认）
+const BUNDLED_FONT_LABELS = {
+    'JETBRAINSMONO-BOLD.TTF': 'JetBrains Mono',
+    'SIMYOU.TTF': '幼圆',
+    'AlimamaDongFangDaKai.TTF': '阿里妈妈东方大楷',
+    'SourceHanSansCN-Bold.otf': '思源黑体',
+};
+const FONT_FILE_RE = /\.(ttf|otf|ttc|woff2?)$/i;
+let systemFontCache = null;
+
+function decodeUtf16BE(buffer) {
+    if (buffer.length % 2 !== 0) buffer = buffer.subarray(0, buffer.length - 1);
+    return Buffer.from(buffer).swap16().toString('utf16le');
+}
+
+// 读取一个字体文件里声明的家族名；TTC（字体集合）取前几个子字体。
+// 返回 { family, label }：family 用英文名（CSS 里最稳），label 优先用中文本地化名，
+// 这样「微软雅黑」「幼圆」「宋体」这类字体在设置页显示的就是中文而不是英文名。
+async function readFontFamilies(filePath) {
+    let handle;
+    try {
+        handle = await fs.promises.open(filePath, 'r');
+    } catch (error) {
+        return [];
+    }
+    const readAt = async (length, position) => {
+        const buffer = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(buffer, 0, length, position);
+        return bytesRead === length ? buffer : buffer.subarray(0, bytesRead);
+    };
+    try {
+        const header = await readAt(16, 0);
+        if (header.length < 12) return [];
+        const offsets = [];
+        if (header.toString('latin1', 0, 4) === 'ttcf') {
+            const count = Math.min(header.readUInt32BE(8) || 1, 8);
+            const list = await readAt(12 + count * 4, 0);
+            for (let i = 0; i < count; i++) {
+                if (12 + i * 4 + 4 <= list.length) offsets.push(list.readUInt32BE(12 + i * 4));
+            }
+        } else {
+            offsets.push(0);
+        }
+        const families = [];
+        for (const offset of offsets) {
+            const names = await readFamilyAt(readAt, offset);
+            if (!names) continue;
+            if (!families.some((item) => item.family.toLowerCase() === names.family.toLowerCase())) {
+                families.push(names);
+            }
+        }
+        return families;
+    } catch (error) {
+        return [];
+    } finally {
+        await handle.close().catch(() => {});
+    }
+}
+
+async function readFamilyAt(readAt, offset) {
+    const header = await readAt(12, offset);
+    if (header.length < 12) return null;
+    const numTables = header.readUInt16BE(4);
+    const dir = await readAt(numTables * 16, offset + 12);
+    let nameOffset = 0;
+    let nameLength = 0;
+    for (let i = 0; i < numTables; i++) {
+        const base = i * 16;
+        if (base + 16 > dir.length) break;
+        if (dir.toString('latin1', base, base + 4) === 'name') {
+            nameOffset = dir.readUInt32BE(base + 8);
+            nameLength = dir.readUInt32BE(base + 12);
+            break;
+        }
+    }
+    if (!nameOffset || !nameLength) return null;
+    const table = await readAt(Math.min(nameLength, 1 << 20), nameOffset);
+    if (table.length < 6) return null;
+    const count = table.readUInt16BE(2);
+    const stringOffset = table.readUInt16BE(4);
+    const names = [];
+    for (let i = 0; i < count; i++) {
+        const base = 6 + i * 12;
+        if (base + 12 > table.length) break;
+        const platformID = table.readUInt16BE(base);
+        const languageID = table.readUInt16BE(base + 4);
+        const nameID = table.readUInt16BE(base + 6);
+        const length = table.readUInt16BE(base + 8);
+        const strOffset = table.readUInt16BE(base + 10);
+        if (nameID !== 1 && nameID !== 4 && nameID !== 16) continue;
+        const start = stringOffset + strOffset;
+        if (!length || start + length > table.length) continue;
+        const raw = table.subarray(start, start + length);
+        const text = String(platformID === 3 || platformID === 0 ? decodeUtf16BE(raw) : raw.toString('latin1'))
+            .replace(/\u0000/g, '').trim();
+        if (text) names.push({ nameID, platformID, languageID, text });
+    }
+    // 语言 ID 的低字节为 0x04 即中文（0x0804 简中 / 0x0404 繁中 / 0x1004 新加坡等）
+    const isChinese = (languageID) => (languageID & 0xff) === 0x04;
+    const pick = (id, lang) => {
+        const sameId = names.filter((item) => item.nameID === id);
+        if (!sameId.length) return '';
+        if (lang === 'zh') {
+            const chinese = sameId.find((item) => (item.platformID === 3 || item.platformID === 0) && isChinese(item.languageID));
+            return chinese ? chinese.text : '';
+        }
+        const latin = sameId.find((item) => item.platformID === 3 && item.languageID === 0x409)
+            || sameId.find((item) => item.platformID === 3 || item.platformID === 0)
+            || sameId[0];
+        return latin ? latin.text : '';
+    };
+    // 英文名依次取排版家族名 16 / 家族名 1 / 全名 4；中文名同样优先排版家族名
+    const family = pick(16, 'en') || pick(1, 'en') || pick(4, 'en');
+    const chineseLabel = pick(16, 'zh') || pick(1, 'zh');
+    if (!family && !chineseLabel) return null;
+    return { family: family || chineseLabel, label: chineseLabel || family };
+}
+
+async function listBundledFonts() {
+    const dir = path.join(__dirname, 'font');
+    let files = [];
+    try {
+        files = await fs.promises.readdir(dir);
+    } catch (error) {
+        files = [];
+    }
+    const fonts = [];
+    for (const file of files.sort((a, b) => a.localeCompare(b))) {
+        if (!FONT_FILE_RE.test(file)) continue;
+        const names = await readFontFamilies(path.join(dir, file));
+        const first = names[0] || null;
+        const fallbackName = file.replace(FONT_FILE_RE, '');
+        fonts.push({
+            file,
+            // 四个内置字体用 CSS 里的别名，保证旧的默认值与主题包继续生效
+            family: BUNDLED_FONT_ALIASES[file] || (first && first.family) || fallbackName,
+            label: BUNDLED_FONT_LABELS[file] || (first && first.label) || fallbackName,
+            builtin: true,
+        });
+    }
+    return fonts;
+}
+
+async function listSystemFonts() {
+    if (systemFontCache) return systemFontCache;
+    const dir = path.join(process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows', 'Fonts');
+    let files = [];
+    try {
+        files = await fs.promises.readdir(dir);
+    } catch (error) {
+        files = [];
+    }
+    const families = new Map();
+    for (const file of files) {
+        if (!/\.(ttf|otf|ttc)$/i.test(file)) continue;
+        const names = await readFontFamilies(path.join(dir, file));
+        names.forEach((item) => {
+            const key = item.family.toLowerCase();
+            if (!families.has(key)) families.set(key, item);
+        });
+    }
+    // 按显示名（中文优先）排序，中文列表里不会再是清一色英文
+    systemFontCache = [...families.values()]
+        .sort((a, b) => String(a.label).localeCompare(String(b.label), 'zh-CN'));
+    return systemFontCache;
+}
+
+// options.system === false 时只扫 font 文件夹：主窗口启动时只需要内置字体，不必等系统字体扫描
+// 返回的 system 是 [{ family, label }]：family 用于 CSS 与保存，label 用于界面显示
+ipcMain.handle('list-fonts', async (event, options) => {
+    const withSystem = !options || options.system !== false;
+    const [bundled, system] = await Promise.all([
+        listBundledFonts(),
+        withSystem ? listSystemFonts() : Promise.resolve([]),
+    ]);
+    return { bundled, system };
+})
+
 ipcMain.handle('get-enabled-plugins', async () => getEnabledPluginRenderers())
 
 ipcMain.handle('plugin-settings-get', async (event, pluginId) => {
@@ -849,10 +1140,10 @@ ipcMain.handle('plugin-settings-get', async (event, pluginId) => {
     return value && typeof value === 'object' ? value : {};
 })
 
-// 保存某个插件的设置：写入 settings.plugins[插件id]，通知插件并 reload 主窗口
+// 保存某个插件的设置：写入 settings.plugins[插件id]，热同步给主窗口（不整页刷新）
 ipcMain.handle('plugin-settings-save', async (event, pluginId, value) => {
     writePluginSettings(pluginId, value);
-    if (win && !win.isDestroyed()) reloadMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send('settings-updated', readSettingsObject());
     return true;
 })
 
@@ -1353,6 +1644,7 @@ function stopGuardianWatch() {
 
 // 所有“正常退出”（托盘退出/重启等）都留下停止标记；被强杀则不会触发本事件
 app.on('before-quit', () => {
+    isAppQuitting = true;
     stopForegroundWatcher();
     if (guardianReadyMarked) {
         guardianLog('before-quit (graceful) -> sentinel');
@@ -1606,6 +1898,14 @@ nativeTheme.on('updated', () => {
         if (winObj.__acrylicBackend === 'user32'
             && (!winObj.__themeMode || winObj.__themeMode === 'auto')) {
             applyAcrylicTheme(winObj, 'auto');
+        }
+    });
+    // 把解析后的具体深浅色广播给所有窗口：渲染层据此同步 Fluent 主题与 data-theme，
+    // 避免材质已跟随系统、界面仍停留在切换前取值的深浅色错配。
+    const concrete = resolveConcreteTheme('auto');
+    BrowserWindow.getAllWindows().forEach((winObj) => {
+        if (!winObj.isDestroyed() && winObj.webContents && !winObj.webContents.isDestroyed()) {
+            winObj.webContents.send('system-theme-resolved', concrete);
         }
     });
 });
@@ -1973,11 +2273,34 @@ function openEarlyDismissalWindow() {
 // 启动主界面（主课表窗口 + 托盘菜单）。首次启动时会在欢迎向导完成后再调用
 function startMainWindow() {
     if (win && !win.isDestroyed()) return;
+    // 兜底：课表目录为空时先落一份默认课表，避免主界面读到空配置显示乱码
+    try {
+        if (listScheduleConfigFiles().length === 0) ensureFirstRunScheduleConfig();
+    } catch (error) {
+        console.error('[startup] 检查课表文件失败:', error);
+    }
     createWindow()
     createTrayMenu()
     const handle = win.getNativeWindowHandle();
     DisableMinimize(handle); // Thank to peter's project https://github.com/tbvjaos510/electron-disable-minimize
     startForegroundWatcher()
+}
+
+// 显示 / 恢复主界面：供托盘菜单“显示主界面”调用。
+// 主界面仍在则显示并聚焦；若主窗口已被销毁（罕见，如渲染进程崩溃后窗口被回收），则重建。
+function showMainWindow() {
+    if (win && !win.isDestroyed()) {
+        if (!win.isVisible()) win.show();
+        win.focus();
+        if (store.get('isWindowAlwaysOnTop', true)) win.setAlwaysOnTop(true, 'floating');
+        return;
+    }
+    // 清理旧窗口残留的定时器后重建（createWindow 内部也会先清，这里双保险）
+    if (mainHeartbeatTimer) { clearInterval(mainHeartbeatTimer); mainHeartbeatTimer = null; }
+    if (mainCursorTimer) { clearInterval(mainCursorTimer); mainCursorTimer = null; }
+    createWindow();
+    try { DisableMinimize(win.getNativeWindowHandle()); } catch (error) { /* 忽略 */ }
+    startForegroundWatcher();
 }
 
 app.whenReady().then(() => {
@@ -2188,13 +2511,15 @@ const DEFAULT_SETTINGS_TEMPLATE = {
 };
 
 function isFirstRun() {
-    const settingsPath = path.join(__dirname, 'js', 'settings.js');
-    if (fs.existsSync(settingsPath)) return false;
+    // 课表目录为空时，无论 settings.js 是否存在都必须走欢迎向导：
+    // 没有课表文件主界面无法渲染（会显示空课表/乱码），只能靠向导创建默认课表
     try {
-        return listScheduleConfigFiles().length === 0;
+        if (listScheduleConfigFiles().length === 0) return true;
     } catch (error) {
-        return false;
+        // 目录不可读时按“非首次”处理，避免卡在向导里
     }
+    const settingsPath = path.join(__dirname, 'js', 'settings.js');
+    return !fs.existsSync(settingsPath);
 }
 
 // 首次启动的默认课表文件：欢迎向导一打开就创建并设为当前生效，
@@ -2390,8 +2715,12 @@ let trayMenuShownAt = 0;
 
 const iconUrl = (name) => require('url').pathToFileURL(path.join(__dirname, 'image', name)).href;
 
+// “显示主界面”托盘项的内联图标（显示器），沿用菜单 svg 描边样式
+const SHOW_MAIN_SVG = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>';
+
 function buildTrayMenuModel() {
     const items = [
+        { id: 'showMain', label: '显示主界面', svgText: SHOW_MAIN_SVG },
         { id: 'adjust', label: '临时调课', icon: iconUrl('adjust.png') },
         { id: 'fusion', label: '课程融合', icon: iconUrl('fusion.png') },
         { id: 'dismissal', label: '提前放学', icon: iconUrl('clock.png') },
@@ -2419,8 +2748,8 @@ function buildTrayMenuModel() {
     pluginActions.forEach((action) => items.push(action));
     if (pluginActions.length) items.push({ type: 'separator' });
     items.push(
-        { id: 'restart', label: '重启', svg: 'restart' },
-        { id: 'quit', label: '退出程序', icon: iconUrl('quit.png') }
+        { id: 'restart', label: '重启', svg: 'restart', danger: true },
+        { id: 'quit', label: '退出程序', icon: iconUrl('quit.png'), danger: true }
     );
     return items;
 }
@@ -2523,6 +2852,10 @@ function executeTrayAction(id, unlocked = false) {
         return false;
     }
     switch (id) {
+        case 'showMain':
+            // 恢复 / 聚焦主界面（主窗口被销毁时会重建），不依赖 win 当前是否存在
+            showMainWindow();
+            return false;
         case 'adjust':
             openTempAdjustWindow();
             return false;
@@ -2948,7 +3281,8 @@ ipcMain.handle('weather-settings-get', async () => readWeatherSettings())
 ipcMain.handle('weather-settings-save', async (event, patch) => {
     const next = writeWeatherSettings(patch || {});
     weatherCache.clear();
-    if (win && !win.isDestroyed()) reloadMainWindow();
+    // 只让主界面重新拉一次天气，不需要整页 reload
+    if (win && !win.isDestroyed()) win.webContents.send('weather-settings-updated');
     return { ok: true, settings: next };
 })
 
@@ -3029,9 +3363,92 @@ ipcMain.on('main-window-height', (e, arg) => {
     });
     if (current.x !== next.x || current.y !== next.y
         || current.width !== next.width || current.height !== next.height) {
-        win.setBounds(next);
+        animateMainWindowBounds(next);
     }
 })
+
+// 增减组件导致的行数变化会让窗口高度突变，整条课表像被“拽”了一下；
+// 这里把高度/宽度/位置变化插值成一段缓入缓出的动画，窗口与内容一起长出来。
+// 缓入缓出（而不是原来的 ease-out）：ease-out 起步速度最快，一帧就吃掉大半变化，
+// 观感是“先暴冲一下再停下”，和 FLIP 动画的旧曲线是同一个毛病。
+let mainBoundsAnimTimer = null;
+let mainBoundsPending = null;
+let mainBoundsResolvers = [];
+const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+function flushMainBoundsResolvers() {
+    const resolvers = mainBoundsResolvers;
+    mainBoundsResolvers = [];
+    resolvers.forEach((resolve) => resolve(true));
+}
+// options.duration：动画时长；options.allowLarge：允许大幅位移/缩放（位置模式切换用）；
+// 返回 Promise：本次动画（以及期间攒下的 pending 段）结束时 resolve
+function animateMainWindowBounds(next, options = {}) {
+    const duration = Math.max(80, Number(options.duration) || 200);
+    const allowLarge = options.allowLarge === true;
+    return new Promise((resolve) => {
+        if (!win || win.isDestroyed()) { resolve(false); return; }
+        // 动画进行中收到的上报先挂着：窗口变高变矮本身会触发渲染层 ResizeObserver
+        // 回传尺寸，若逐次重启缓动，高度会一帧一帧“爬”到目标，看起来又慢又顿
+        if (mainBoundsAnimTimer) {
+            mainBoundsPending = { ...next };
+            mainBoundsResolvers.push(resolve);
+            return;
+        }
+        const from = win.getBounds();
+        const dx = next.x - from.x;
+        const dy = next.y - from.y;
+        const dw = next.width - from.width;
+        const dh = next.height - from.height;
+        // 位移与尺寸都没实质变化时不做动画，避免无意义的定时器
+        if (Math.abs(dx) < 2 && Math.abs(dy) < 2 && Math.abs(dw) < 2 && Math.abs(dh) < 2) {
+            win.setBounds(next);
+            resolve(true);
+            flushMainBoundsResolvers();
+            return;
+        }
+        // 变化过大（如分辨率变化）时直接落位，避免窗口“飞”过去；
+        // 位置模式切换的跨度本来就大，由调用方用 allowLarge 放行
+        if (!allowLarge && (Math.abs(dh) > 400 || Math.abs(dw) > 400)) {
+            win.setBounds(next);
+            resolve(true);
+            flushMainBoundsResolvers();
+            return;
+        }
+        const startAt = Date.now();
+        mainBoundsAnimTimer = setInterval(() => {
+            if (!win || win.isDestroyed()) {
+                clearInterval(mainBoundsAnimTimer);
+                mainBoundsAnimTimer = null;
+                mainBoundsPending = null;
+                resolve(false);
+                flushMainBoundsResolvers();
+                return;
+            }
+            const t = Math.min(1, (Date.now() - startAt) / duration);
+            const ease = easeInOutCubic(t);
+            win.setBounds({
+                x: Math.round(from.x + dx * ease),
+                y: Math.round(from.y + dy * ease),
+                width: Math.round(from.width + dw * ease),
+                height: Math.round(from.height + dh * ease),
+            });
+            if (t >= 1) {
+                clearInterval(mainBoundsAnimTimer);
+                mainBoundsAnimTimer = null;
+                if (win && !win.isDestroyed()) win.setBounds(next);
+                resolve(true);
+                // 动画期间攒下的最新目标，落地后再补一段，保证最终尺寸准确
+                if (mainBoundsPending) {
+                    const pending = mainBoundsPending;
+                    mainBoundsPending = null;
+                    animateMainWindowBounds(pending);
+                } else {
+                    flushMainBoundsResolvers();
+                }
+            }
+        }, 16);
+    });
+}
 
 ipcMain.on('reminder-trigger', (e, payload) => {
     if (win && !win.isDestroyed()) {
@@ -3256,10 +3673,12 @@ ipcMain.handle('window-acrylic-state', (event) => {
     };
 })
 
-// 渲染进程切换主题模式（自动/深色/浅色）时，同步所有亚克力窗口的 DWM 材质深浅色
-ipcMain.on('acrylic-theme-changed', (event, mode) => {
+// 渲染进程切换主题模式（自动/深色/浅色）时，同步所有亚克力窗口的 DWM 材质深浅色；
+// 返回解析后的具体深浅色（dark/light），渲染层用它决定 Fluent 主题与 data-theme。
+ipcMain.handle('acrylic-theme-changed', (event, mode) => {
     const normalized = mode === 'dark' || mode === 'light' ? mode : 'auto';
     acrylicWindows.forEach((winObj) => applyAcrylicTheme(winObj, normalized));
+    return resolveConcreteTheme(normalized);
 })
 
 // 基础设置中选择深/浅色后立即预览（尚未保存到文件）：主界面与所有窗口即刻切换
@@ -3272,7 +3691,7 @@ ipcMain.on('window-position-preview', (event, mode) => {
     const normalized = (mode === 'top-right' || mode === 'right') ? mode : 'top';
     if (!win || win.isDestroyed()) return;
     win.__positionMode = normalized;
-    // 渲染端完成新模式布局后会经 apply-position-bounds 一次性 setBounds 到终态
+    // 渲染端完成新模式布局后经 apply-position-bounds 把窗口矩形插值到终态
     win.webContents.send('position-mode-changed', normalized);
 })
 
@@ -3282,19 +3701,23 @@ ipcMain.on('css-style-preview', (event, cssStyle) => {
     win.webContents.send('css-style-preview', cssStyle);
 })
 
-// 位置切换动画的"终态尺寸"通道：渲染端完成新模式布局后调用，
-// 主窗口一次性 setBounds 到终态矩形，渲染端再播放 FLIP 动画，
-// 避免"先在旧窗口里播动画、结束后再跳变尺寸"的割裂感
-ipcMain.handle('apply-position-bounds', (event, contentSize) => {
+// 位置切换：渲染端完成新模式布局后调用，主窗口把矩形逐帧插值到终态。
+// 每一帧的尺寸变化都会让内容连续重排，动画就是窗口本身的移动与变形，
+// 避免“一次性 setBounds + 渲染层 FLIP”造成的揭幕跳变。
+ipcMain.handle('apply-position-bounds', async (event, contentSize) => {
     if (!win || win.isDestroyed()) return false;
     const mode = win.__positionMode || 'top';
-    const next = getMainWindowBounds(mode, contentSize);
+    const target = getMainWindowBounds(mode, contentSize);
     const current = win.getBounds();
-    if (current.x !== next.x || current.y !== next.y
-        || current.width !== next.width || current.height !== next.height) {
-        win.setBounds(next);
-    }
-    return next;
+    // top 系列在旧（窄）窗口里量到的高度会偏大，这一步只移动/改宽，
+    // 高度等新宽度下布局稳定后由渲染端常规上报补齐；right 的内容宽度
+    // 由列宽决定、与窗口宽度无关，高度可以一次到位
+    const animateHeight = !contentSize || contentSize.animateHeight !== false;
+    const next = animateHeight ? target : { ...target, height: current.height };
+    // 位置模式切换的跨度大、且每次 setBounds 都要系统重排窗口，
+    // 用长一点的时长，丢帧时单帧的位移也更小，观感更顺
+    await animateMainWindowBounds(next, { duration: 460, allowLarge: true });
+    return target;
 })
 
 let scheduleDialog = null;
@@ -3464,19 +3887,30 @@ ipcMain.handle('rename-schedule-config-file', async (event, from, to) => {
     return next;
 })
 
-// 导入“作为新课表”：把导入结果写成 js/scheduleConfig/ 下的独立文件并设为当前课表，
-// 原课表文件保持不变。文件名冲突时自动追加 (1)(2)…
-ipcMain.handle('create-schedule-config-file', async (event, config, baseName) => {
+// 新建课表文件：把给定配置写成 js/scheduleConfig/ 下的独立文件并设为当前课表，
+// 原课表文件保持不变。默认（导入“作为新课表”）文件名冲突时自动追加 (1)(2)…；
+// options.exact 为 true 时（配置编辑器顶部的“新建”）使用用户输入的名字，重名直接报错。
+ipcMain.handle('create-schedule-config-file', async (event, config, baseName, options) => {
     if (!config || typeof config !== 'object' || !Array.isArray(config.daily_class)) {
         throw new Error('导入结果缺少有效的课表数据');
     }
     ensureScheduleConfigDir();
+    const exact = !!(options && options.exact);
     const existing = new Set(listScheduleConfigFiles().map((name) => name.replace(/\.js$/i, '')));
     const rawBase = String(baseName || '').trim().replace(/\.js$/i, '').trim();
-    const safeBase = (rawBase || '导入课表').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim() || '导入课表';
+    let safeBase = rawBase;
+    if (exact) {
+        if (!safeBase) throw new Error('文件名不能为空');
+        if (/[\\/:*?"<>]/.test(safeBase) || /[\u0000-\u001f]/.test(safeBase)) {
+            throw new Error('文件名不能包含 \\ / : * ? " < > |');
+        }
+        if (existing.has(safeBase)) throw new Error('同名课表文件已存在');
+    } else {
+        safeBase = (rawBase || '导入课表').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim() || '导入课表';
+    }
     let name = safeBase;
     let suffix = 1;
-    while (existing.has(name)) {
+    while (!exact && existing.has(name)) {
         name = `${safeBase}(${suffix})`;
         suffix += 1;
     }
@@ -3653,13 +4087,10 @@ ipcMain.handle('save-config-file', async (event, config) => {
     const formatted = `const _scheduleConfig = ${JSON.stringify(config, null, 4)}\n\nvar scheduleConfig = JSON.parse(JSON.stringify(_scheduleConfig))\n`;
     fs.writeFileSync(configPath, formatted, 'utf8');
     const sourceWindow = BrowserWindow.fromWebContents(event.sender);
+    // 热推送给主界面重读配置，不再整页 reload：
+    // 组件设置保存时会顺带写 config，reload 会把正在播放的增删动画直接掐断
     if (win && !win.isDestroyed()) {
-        if (sourceWindow && !sourceWindow.isDestroyed()) {
-            win.webContents.once('did-finish-load', () => {
-                if (!sourceWindow.isDestroyed()) sourceWindow.focus();
-            });
-        }
-        reloadMainWindow();
+        win.webContents.send('schedule-config-updated');
     }
     if (sourceWindow && !sourceWindow.isDestroyed()) {
         sourceWindow.focus();
@@ -3687,10 +4118,16 @@ ipcMain.handle('save-settings-file', async (event, settings, options) => {
     broadcastActiveTheme();
     // 插件启用状态可能改变：同步启停插件（新增托盘项/窗口，或卸载清理）
     loadActivePlugins();
-    // 窗口位置切换已由 window-position-preview 热应用并播放动画，
-    // 随后的落盘不需要再整页 reload（否则会打断动画并闪一帧）
-    if (win && !win.isDestroyed() && !options?.skipReload) {
-        reloadMainWindow();
+    // 窗口位置切换已由 window-position-preview 热应用并播放动画；其余设置也不再整页 reload，
+    // 改为把最新设置推给主界面就地热应用（布局变化由渲染层的 FLIP 动画完成过渡）
+    if (win && !win.isDestroyed()) {
+        // 少数入口（如直接改文件后用 IPC 保存）没走预览通道，这里补一次位置模式同步
+        const nextMode = readWindowPositionMode();
+        if (nextMode !== win.__positionMode) {
+            win.__positionMode = nextMode;
+            win.setBounds(getMainWindowBounds(nextMode, null));
+        }
+        win.webContents.send('settings-updated', settings);
     }
     const sourceWindow = BrowserWindow.fromWebContents(event.sender);
     if (sourceWindow && !sourceWindow.isDestroyed()) {
@@ -3713,6 +4150,9 @@ ipcMain.handle('list-theme-packs', async () => readThemePacks())
 ipcMain.handle('get-active-theme-pack', async () => getActiveThemePack())
 
 // ===== 软件更新 / 关于 =====
+// 应用版本号（四段式，与发布 tag 一致）。统一在此维护，供“关于”页与“软件更新”页读取，
+// 不依赖 package.json / electron-packager 的版本字段，保证开发版与打包版显示一致。
+const APP_VERSION = '3.0.0.1';
 const UPDATE_REPO = 'TEG6129BEV15/ElectronClassSchedule3';
 const UPDATE_PAGE_URL = `https://github.com/${UPDATE_REPO}/releases/latest`;
 const UPDATE_API_URL = `https://api.github.com/repos/${UPDATE_REPO}/releases/tags/latest`;
@@ -3770,7 +4210,7 @@ ipcMain.handle('update-check', async () => {
             }));
         return {
             ok: true,
-            version: app.getVersion(),
+            version: APP_VERSION,
             source: store.get('updateUseMirror', false) ? 'mirror' : 'github',
             hasUpdate: remoteDate !== null && localDate !== null ? remoteDate > localDate : null,
             latest: {
@@ -3796,7 +4236,7 @@ ipcMain.handle('update-source-set', async (event, mirror) => {
 })
 
 ipcMain.handle('get-app-info', async () => ({
-    version: app.getVersion(),
+    version: APP_VERSION,
     repoUrl: `https://github.com/${UPDATE_REPO}`,
     issuesUrl: `https://github.com/${UPDATE_REPO}/issues`,
     releasesUrl: UPDATE_PAGE_URL,

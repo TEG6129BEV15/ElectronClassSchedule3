@@ -1,0 +1,55 @@
+/* ============================================================
+   Fluent UI 主题（可选）
+   用 Microsoft Fluent 2 的平面卡片风格替换默认外观：
+   纯色表面 + 1px 细描边 + 轻微投影 + Segoe UI 字体。
+   关闭本主题（不启用任何主题）即回到默认的半透明平面外观。
+   ============================================================ */
+:root {
+    --font-mono: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --font-base: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --font-bold: "Segoe UI Variable Display", "Segoe UI Semibold", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --font-serif: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    /* 设置 / 编辑器窗口 */
+    --font-app: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --font-app-title: "Segoe UI Variable Display", "Segoe UI Semibold", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+
+[data-theme="light"] {
+    /* 表面接近 Fluent 卡片：整体偏实，弱化桌面透视；
+       底色浓度跟随外观页“背景透明度”滑块（--global-bg-opacity） */
+    --bg-base: rgba(250, 250, 250, max(0.86, var(--global-bg-opacity, 0.9)));
+    --col-text: #1b1b1b;
+    --col-current: #0f6cbd;
+    --col-break: #9d5d00;
+    --col-ended: #616161;
+    --col-right: #b10e1c;
+    --col-left: #0f6cbd;
+    --col-divider: #d1d1d1;
+    --fluent-border: rgba(0, 0, 0, 0.09);
+    /* 主窗口底部只留 2px 余量，投影必须极浅，避免在窗口边缘被裁切 */
+    --fluent-shadow: 0 1px 2px rgba(0, 0, 0, 0.10);
+}
+
+[data-theme="dark"] {
+    --bg-base: rgba(43, 43, 43, var(--global-bg-opacity, 0.9));
+    --col-text: #ffffff;
+    --col-current: #479ef5;
+    --col-break: #e8a33d;
+    --col-ended: #a0a0a0;
+    --col-right: #ff99a4;
+    --col-left: #479ef5;
+    --col-divider: #525252;
+    --fluent-border: rgba(255, 255, 255, 0.11);
+    --fluent-shadow: 0 1px 2px rgba(0, 0, 0, 0.36);
+}
+
+/* 平面卡片：纯色表面 + 1px 描边 + 轻投影 */
+.background,
+.countdowner,
+.miniCountdown {
+    background-color: var(--bg-base);
+    background-image: none;
+    box-shadow:
+        inset 0 0 0 1px var(--fluent-border),
+        var(--fluent-shadow);
+}

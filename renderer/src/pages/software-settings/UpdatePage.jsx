@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Spinner, Switch } from '@fluentui/react-components';
+import { mergeClasses } from '@fluentui/react-components';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
 import { ipcRenderer } from '../../common/electron.js';
+import { useStyles } from './styles.js';
+
+const { Button, Spinner, Switch } = fluentComponents;
 
 // “软件更新”页：从 GitHub Release 获取最新版本信息，
 // 可在 GitHub 源与镜像源（ghproxy）之间切换，便于网络受限时检查更新。
 export default function UpdatePage({ onStatus }) {
+  const styles = useStyles();
   const [info, setInfo] = useState(null);
   const [mirror, setMirror] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -66,68 +71,68 @@ export default function UpdatePage({ onStatus }) {
 
   return (
     <>
-      <div className="page-header">
-        <h1 className="page-title">软件更新</h1>
-        <p className="page-intro">检查 GitHub 上的最新发布版本，网络受限时可启用镜像源。</p>
+      <div className={styles.pageHeader}>
+        <h1 className={styles.pageTitle}>软件更新</h1>
+        <p className={styles.pageIntro}>检查 GitHub 上的最新发布版本，网络受限时可启用镜像源。</p>
       </div>
 
-      <div className="panel">
-        <h3>更新源</h3>
-        <div className="settings-grid">
-          <div className="field">
+      <div className={styles.panel}>
+        <h3 className={styles.panelTitle}>更新源</h3>
+        <div className={styles.settingsGrid}>
+          <div className={styles.field}>
             <Switch
               checked={mirror}
               disabled={!sourceLoaded}
               onChange={(_event, data) => changeMirror(data.checked === true)}
               label="使用镜像源"
             />
-            <p className="field-help">
+            <p className={styles.fieldHelp}>
               关闭时直接访问 GitHub；开启后通过 ghproxy 镜像转发，适合无法直连 GitHub 的网络环境。
             </p>
           </div>
-          <div className="field">
-            <p className="field-help">当前源：{mirror ? '镜像源（ghproxy）' : 'GitHub 官方源'}</p>
+          <div className={styles.field}>
+            <p className={styles.fieldHelp}>当前源：{mirror ? '镜像源（ghproxy）' : 'GitHub 官方源'}</p>
           </div>
         </div>
       </div>
 
-      <div className="panel">
-        <h3>版本信息</h3>
-        <div className="update-version-row">
+      <div className={styles.panel}>
+        <h3 className={styles.panelTitle}>版本信息</h3>
+        <div className={styles.versionRow}>
           <span>当前版本</span>
-          <strong>v{info?.version || '—'}</strong>
+          <strong className={styles.versionValue}>v{info?.version || '—'}</strong>
         </div>
-        <div className="update-actions">
+        <div className={styles.updateActions}>
           <Button appearance="primary" onClick={check} disabled={checking}>
             {checking ? '检查中…' : '检查更新'}
           </Button>
           {checking && <Spinner size="tiny" />}
-          {updateState && <span className="field-help">{updateState}</span>}
+          {updateState && <span className={styles.fieldHelp}>{updateState}</span>}
         </div>
-        {error && <p className="field-help update-error">{error}</p>}
+        {error && <p className={mergeClasses(styles.fieldHelp, styles.updateError)}>{error}</p>}
       </div>
 
-      <div className="panel">
-        <h3>更新说明</h3>
-        <p className="field-help">
+      <div className={styles.panel}>
+        <h3 className={styles.panelTitle}>更新说明</h3>
+        <p className={styles.fieldHelp}>
           下载新版本后，请解压并覆盖到原安装目录，不要先删除原目录。更新包不包含
           {' '}js/settings.js 与 js/scheduleConfig/ 目录，因此原有的设置和全部课表文件都会被保留。
         </p>
       </div>
 
       {latest && (
-        <div className="panel">
-          <h3>{latest.name}</h3>
-          <div className="update-version-row">
+        <div className={styles.panel}>
+          <h3 className={styles.panelTitle}>{latest.name}</h3>
+          <div className={styles.versionRow}>
             <span>发布时间</span>
             <span>{latest.publishedAt ? new Date(latest.publishedAt).toLocaleString('zh-CN') : '未知'}</span>
           </div>
           {latest.notes && (
-            <pre className="update-notes">{latest.notes}</pre>
+            <pre className={styles.updateNotes}>{latest.notes}</pre>
           )}
-          <div className="update-actions">
+          <div className={styles.updateActions}>
             {Array.isArray(latest.downloads) && latest.downloads.map((item) => (
-              <Button key={item.url} appearance="primary" onClick={() => openUrl(item.url)}>
+              <Button key={item.url} appearance="secondary" onClick={() => openUrl(item.url)}>
                 下载 {item.name}
               </Button>
             ))}

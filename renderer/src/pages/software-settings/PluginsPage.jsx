@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Switch } from '@fluentui/react-components';
+import { mergeClasses } from '@fluentui/react-components';
+import { ArrowLeftRegular, ChevronRightRegular, FolderOpenRegular } from '@fluentui/react-icons';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
 import { ipcRenderer } from '../../common/electron.js';
-import { Svg, ICONS } from '../../common/icons.jsx';
+import { useStyles } from './styles.js';
+
+const { Button, Switch } = fluentComponents;
 
 // 插件设置挂载点：加载插件自带的 settings.js，
 // 由插件通过 window.__pluginSettingsMounts[插件id](container, api) 渲染自己的设置界面
 function PluginSettingsMount({ plugin, onStatus }) {
+  const styles = useStyles();
   const mountRef = useRef(null);
 
   useEffect(() => {
@@ -55,12 +60,13 @@ function PluginSettingsMount({ plugin, onStatus }) {
     };
   }, [plugin.id, plugin.settings, plugin.enabled, onStatus]);
 
-  return <div className="plugin-settings-mount" ref={mountRef} />;
+  return <div className={styles.pluginMount} ref={mountRef} />;
 }
 
 // “插件”页：插件列表（点击卡片进入插件详情页）+ 详情页（启用状态与该插件的设置界面）。
 // 插件可以新增主窗口组件、触发提醒、扩展托盘菜单等。
 export default function PluginsPage({ pluginList, onTogglePlugin, onStatus }) {
+  const styles = useStyles();
   const plugins = Array.isArray(pluginList) ? pluginList : [];
   const [openId, setOpenId] = useState(null);
   const opened = openId ? plugins.find((plugin) => plugin.id === openId) || null : null;
@@ -73,52 +79,53 @@ export default function PluginsPage({ pluginList, onTogglePlugin, onStatus }) {
   if (opened) {
     return (
       <>
-        <div className="plugin-detail-bar">
+        <div className={styles.pluginDetailBar}>
           <Button
-            className="win-small"
-            icon={<Svg size={16} viewBox="0 0 24 24" html={ICONS.back} strokeWidth={1.7} />}
+            appearance="subtle"
+            size="small"
+            icon={<ArrowLeftRegular />}
             onClick={() => setOpenId(null)}
           >
             返回插件列表
           </Button>
         </div>
-        <div className="page-header">
-          <h1 className="page-title">{opened.name}</h1>
-          <p className="page-intro">
-            {opened.description || '（该插件没有描述）'}
+        <div className={styles.pageHeader}>
+          <h1 className={styles.pageTitle}>{opened.name}</h1>
+          <p className={styles.pageIntro}>
+            {opened.description || '无描述'}
             {opened.version ? ` · v${opened.version}` : ''}
             {opened.components.length > 0 ? ` · 提供 ${opened.components.length} 个组件` : ''}
           </p>
         </div>
-        <div className="panel">
-          <div className="theme-packs-toolbar">
-            <h3>启用状态</h3>
+        <div className={styles.panel}>
+          <div className={styles.listToolbar}>
+            <h3 className={styles.panelTitle}>启用状态</h3>
             <Switch
               checked={opened.enabled}
               aria-label={`启用插件 ${opened.name}`}
               onChange={(_event, data) => onTogglePlugin(opened, data.checked === true)}
             />
           </div>
-          <p className="field-help">
+          <p className={styles.fieldHelp}>
             停用后插件立即卸载（主界面组件不再显示、托盘菜单项移除）；重新启用即恢复。
           </p>
         </div>
         {opened.enabled ? (
           opened.settings ? (
-            <div className="panel plugin-settings-panel">
-              <div className="theme-packs-toolbar">
-                <h3>插件设置</h3>
+            <div className={mergeClasses(styles.panel, styles.pluginSettingsPanel)}>
+              <div className={styles.listToolbar}>
+                <h3 className={styles.panelTitle}>插件设置</h3>
               </div>
               <PluginSettingsMount plugin={opened} onStatus={onStatus} />
             </div>
           ) : (
-            <div className="panel">
-              <div className="empty">该插件没有可配置项。</div>
+            <div className={styles.panel}>
+              <div className={styles.empty}>该插件没有可配置项。</div>
             </div>
           )
         ) : (
-          <div className="panel">
-            <div className="empty">插件未启用：打开上方开关后即可在此配置。</div>
+          <div className={styles.panel}>
+            <div className={styles.empty}>插件未启用：打开上方开关后即可在此配置。</div>
           </div>
         )}
       </>
@@ -128,36 +135,36 @@ export default function PluginsPage({ pluginList, onTogglePlugin, onStatus }) {
   const enabledCount = plugins.filter((plugin) => plugin.enabled).length;
   return (
     <>
-      <div className="page-header">
-        <h1 className="page-title">插件</h1>
-        <p className="page-intro">
+      <div className={styles.pageHeader}>
+        <h1 className={styles.pageTitle}>插件</h1>
+        <p className={styles.pageIntro}>
           每个插件是 plugins 文件夹中的一个子文件夹（含 index.json 清单，可自带主进程脚本、
           主界面渲染脚本与设置界面）。启用后插件可以新增主界面组件、新的提醒内容，
           或扩展托盘菜单（如“点名”）；停用会立即卸载。点击插件卡片进入该插件的设置页面。
         </p>
       </div>
-      <div className="panel">
-        <div className="theme-packs-toolbar">
-          <h3>已安装插件（{enabledCount}/{plugins.length} 已启用）</h3>
+      <div className={styles.panel}>
+        <div className={styles.listToolbar}>
+          <h3 className={styles.panelTitle}>已安装插件（{enabledCount}/{plugins.length} 已启用）</h3>
           <Button
-            className="win-small"
-            icon={<Svg size={16} viewBox="0 0 24 24" html={ICONS.folder} />}
+            size="small"
+            icon={<FolderOpenRegular />}
             onClick={() => ipcRenderer.send('open-plugins-folder')}
           >
             打开 plugins 文件夹
           </Button>
         </div>
         {plugins.length === 0 ? (
-          <div className="empty theme-packs-empty">
+          <div className={mergeClasses(styles.empty, styles.listEmpty)}>
             plugins 文件夹中还没有插件。点击右上角“打开 plugins 文件夹”，
             把包含 index.json 的插件子文件夹放进去，回到此页面即可看到开关。
           </div>
         ) : (
-          <div className="theme-pack-list">
+          <div className={styles.packList}>
             {plugins.map((plugin) => (
               <div
                 key={plugin.id}
-                className={`theme-pack-card${plugin.enabled ? ' active' : ''}`}
+                className={mergeClasses(styles.packCard, plugin.enabled && styles.packCardActive)}
                 role="button"
                 tabIndex={0}
                 title="点击进入该插件的设置页面"
@@ -169,33 +176,33 @@ export default function PluginsPage({ pluginList, onTogglePlugin, onStatus }) {
                   }
                 }}
               >
-                <div className="theme-pack-info">
-                  <div className="theme-pack-name">
+                <div className={styles.packInfo}>
+                  <div className={styles.packName}>
                     {plugin.name}
-                    {plugin.version ? <span className="plugin-version">v{plugin.version}</span> : null}
+                    {plugin.version ? <span className={styles.pluginVersion}>v{plugin.version}</span> : null}
                   </div>
-                  <div className="theme-pack-meta">
-                    {plugin.description || '（无描述）'}
+                  <div className={styles.packMeta}>
+                    {plugin.description || '无描述'}
                     {plugin.components.length > 0 && (
                       <span> · 提供 {plugin.components.length} 个组件</span>
                     )}
                   </div>
                 </div>
-                <div className="plugin-card-actions">
+                <div className={styles.pluginActions}>
                   <Switch
                     checked={plugin.enabled}
                     aria-label={`启用插件 ${plugin.name}`}
                     onChange={(_event, data) => onTogglePlugin(plugin, data.checked === true)}
                     onClick={(event) => event.stopPropagation()}
                   />
-                  <span className="plugin-enter" aria-hidden="true">›</span>
+                  <ChevronRightRegular aria-hidden="true" />
                 </div>
               </div>
             ))}
           </div>
         )}
-        <p className="field-help">
-          点击插件卡片进入插件设置；右侧开关可快速启用/停用（立即生效）。新增或删除插件文件夹后，重新打开此页面即可刷新列表。
+        <p className={styles.fieldHelp}>
+          点击插件卡片进入设置，右侧开关可立即启用/停用；插件文件夹变动后重新打开本页刷新。
         </p>
       </div>
     </>

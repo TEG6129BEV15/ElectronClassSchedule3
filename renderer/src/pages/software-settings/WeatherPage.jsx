@@ -1,12 +1,40 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Input, Select, Switch } from '@fluentui/react-components';
+import { mergeClasses } from '@fluentui/react-components';
+import {
+  ArrowClockwiseRegular,
+  LocationRegular,
+  WeatherCloudyRegular,
+  WeatherPartlyCloudyDayRegular,
+  WeatherRainShowersDayRegular,
+  WeatherSnowflakeRegular,
+  WeatherSunnyRegular,
+  WeatherThunderstormRegular,
+} from '@fluentui/react-icons';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
+import Select from '../../common/WinSelect.jsx';
 import { ipcRenderer } from '../../common/electron.js';
+import { useStyles } from './styles.js';
+
+const { Button, Input, Switch, Textarea } = fluentComponents;
+
+// 天气文案 → Fluent 天气图标（不再使用 emoji）
+function WeatherIcon({ text }) {
+  const styles = useStyles();
+  const label = String(text || '');
+  if (/雷/.test(label)) return <WeatherThunderstormRegular className={styles.weatherIcon} />;
+  if (/雪|冰|冻/.test(label)) return <WeatherSnowflakeRegular className={styles.weatherIcon} />;
+  if (/雨/.test(label)) return <WeatherRainShowersDayRegular className={styles.weatherIcon} />;
+  if (/阴|云/.test(label)) return <WeatherCloudyRegular className={styles.weatherIcon} />;
+  if (/晴/.test(label)) return <WeatherSunnyRegular className={styles.weatherIcon} />;
+  return <WeatherPartlyCloudyDayRegular className={styles.weatherIcon} />;
+}
 
 // “天气设置”页（参考 ClassIsland 的天气页）：
 // 天气预览 + 位置设置（选择城市 / 坐标定位 / 坐标显示 / 启动自动定位）
 // + 外观与高级设置（图标包 / 排除的气象预警 / 不使用 TLS）。
 // 城市与坐标保存在 settings.weather；组件与提醒共用这里的城市（组件自身的城市优先）。
 export default function WeatherPage({ onStatus }) {
+  const styles = useStyles();
   const [settingsData, setSettingsData] = useState(null);
   const [preview, setPreview] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -98,91 +126,98 @@ export default function WeatherPage({ onStatus }) {
 
   return (
     <>
-      <div className="page-header">
-        <h1 className="page-title">天气</h1>
-        <p className="page-intro">
+      <div className={styles.pageHeader}>
+        <h1 className={styles.pageTitle}>天气</h1>
+        <p className={styles.pageIntro}>
           设置查询天气的位置与获取方式；主界面上的天气信息请在【组件设置】中配置天气组件，
           天气提醒请转到【提醒】页面。
         </p>
       </div>
 
-      <div className="panel weather-preview">
-        <div className="weather-preview-main">
-          <div className="weather-preview-line">
-            {!iconTextOnly && <span className="weather-preview-emoji">{preview?.emoji || '🌡️'}</span>}
-            <span className="weather-preview-text">{previewText}</span>
-            <span className="weather-preview-temp">{previewTemp}</span>
+      <div className={mergeClasses(styles.panel, styles.weatherPreview)}>
+        <div className={styles.weatherPreviewMain}>
+          <div className={styles.weatherLine}>
+            {!iconTextOnly && <WeatherIcon text={preview?.text} />}
+            <span className={styles.weatherText}>{previewText}</span>
+            <span className={styles.weatherTemp}>{previewTemp}</span>
           </div>
-          <div className="weather-preview-city">{preview?.city || cityLabel} · {updatedText}{preview?.stale ? '（离线缓存）' : ''}</div>
+          <div className={styles.weatherCity}>{preview?.city || cityLabel} · {updatedText}{preview?.stale ? '（离线缓存）' : ''}</div>
         </div>
-        <div className="weather-preview-meta">
-          <div><span>湿度</span><b>{preview?.humidity ?? '--'} %</b></div>
-          <div><span>空气质量</span><b>{preview?.aqi ?? '--'}</b></div>
-          <div><span>风力</span><b>{preview?.wind ?? '--'} km/h</b></div>
+        <div className={styles.weatherMeta}>
+          <div className={styles.weatherMetaItem}><span>湿度</span><b className={styles.weatherMetaValue}>{preview?.humidity ?? '--'} %</b></div>
+          <div className={styles.weatherMetaItem}><span>空气质量</span><b className={styles.weatherMetaValue}>{preview?.aqi ?? '--'}</b></div>
+          <div className={styles.weatherMetaItem}><span>风力</span><b className={styles.weatherMetaValue}>{preview?.wind ?? '--'} km/h</b></div>
         </div>
         <Button
-          className="win-icon"
+          appearance="subtle"
+          icon={<ArrowClockwiseRegular />}
           title="刷新天气"
           aria-label="刷新天气"
           disabled={refreshing}
           onClick={loadPreview}
-        >
-          ⟳
-        </Button>
+        />
       </div>
 
-      <div className="panel">
-        <h3>位置设置</h3>
-        <div className="weather-row">
-          <div className="weather-row-text">
-            <strong>天气位置</strong>
-            <span>设置用于查询天气的位置信息及获取方式，当前：{cityLabel}</span>
+      <div className={styles.panel}>
+        <h3 className={styles.panelTitle}>位置设置</h3>
+        <div className={mergeClasses(styles.weatherRow, styles.weatherRowFirst)}>
+          <div className={styles.weatherRowText}>
+            <strong className={styles.weatherRowName}>天气位置</strong>
+            <span className={styles.weatherRowDesc}>设置用于查询天气的位置信息及获取方式，当前：{cityLabel}</span>
           </div>
-          <div className="weather-row-actions">
+          <div className={styles.weatherRowActions}>
             <Input
+              className={styles.weatherCityInput}
+              aria-label="城市名称"
               placeholder="输入城市名，如：北京 / Shanghai"
               value={cityKeyword}
               onChange={(event) => { setError(''); setCityKeyword(event.target.value); }}
               onKeyDown={(event) => { if (event.key === 'Enter') searchCity(); }}
             />
-            <Button className="win-small" disabled={searching} onClick={searchCity}>选择城市</Button>
-            <Button className="win-small" onClick={locateNow}>坐标定位</Button>
+            <Button size="small" disabled={searching} onClick={searchCity}>选择城市</Button>
+            <Button size="small" icon={<LocationRegular />} onClick={locateNow}>坐标定位</Button>
             {settingsData?.city ? (
-              <Button className="win-small" onClick={useAutoLocate}>改为自动定位</Button>
+              <Button size="small" onClick={useAutoLocate}>改为自动定位</Button>
             ) : null}
           </div>
         </div>
         {cityResults.length > 0 && (
-          <div className="weather-city-results">
+          <div className={styles.weatherResults}>
             {cityResults.map((place) => (
-              <button
-                type="button"
+              <Button
                 key={`${place.name}-${place.latitude}-${place.longitude}`}
-                className="weather-city-option"
+                appearance="subtle"
+                className={styles.weatherCityOption}
                 onClick={() => pickCity(place)}
               >
                 <strong>{place.name}</strong>
-                <span>{[place.admin1, place.country].filter(Boolean).join(' · ')}</span>
-              </button>
+                <span className={styles.weatherRowDesc}>{[place.admin1, place.country].filter(Boolean).join(' · ')}</span>
+              </Button>
             ))}
           </div>
         )}
-        <div className="weather-row">
-          <div className="weather-row-text">
-            <strong>位置坐标</strong>
-            <span>用于获取天气信息的经纬度：{coordsLabel}</span>
+        <div className={styles.weatherRow}>
+          <div className={styles.weatherRowText}>
+            <strong className={styles.weatherRowName}>位置坐标</strong>
+            <span className={styles.weatherRowDesc}>用于获取天气信息的经纬度：{coordsLabel}</span>
           </div>
-          <div className="weather-row-actions">
-            <Button className="win-small" onClick={() => setShowCoords((value) => !value)}>
+          <div className={styles.weatherRowActions}>
+            <Button size="small" onClick={() => setShowCoords((value) => !value)}>
               {showCoords ? '隐藏坐标' : '显示坐标'}
             </Button>
-            <Button className="win-icon" title="重新定位" aria-label="重新定位" onClick={locateNow}>◎</Button>
+            <Button
+              appearance="subtle"
+              icon={<LocationRegular />}
+              title="重新定位"
+              aria-label="重新定位"
+              onClick={locateNow}
+            />
           </div>
         </div>
-        <div className="weather-row">
-          <div className="weather-row-text">
-            <strong>自动获取位置</strong>
-            <span>启用后，将在应用每次启动时自动更新位置信息（未指定城市时生效）。</span>
+        <div className={styles.weatherRow}>
+          <div className={styles.weatherRowText}>
+            <strong className={styles.weatherRowName}>自动获取位置</strong>
+            <span className={styles.weatherRowDesc}>启用后，将在应用每次启动时自动更新位置信息（未指定城市时生效）。</span>
           </div>
           <Switch
             checked={settingsData?.autoLocate !== false}
@@ -192,29 +227,33 @@ export default function WeatherPage({ onStatus }) {
         </div>
       </div>
 
-      <div className="panel">
-        <h3>外观与高级设置</h3>
-        <div className="weather-row">
-          <div className="weather-row-text">
-            <strong>天气图标包</strong>
-            <span>调整显示天气类型时使用的图标外观：Emoji 图标或纯文本。</span>
+      <div className={styles.panel}>
+        <h3 className={styles.panelTitle}>外观与高级设置</h3>
+        <div className={mergeClasses(styles.weatherRow, styles.weatherRowFirst)}>
+          <div className={styles.weatherRowText}>
+            <strong className={styles.weatherRowName}>天气图标包</strong>
+            <span className={styles.weatherRowDesc}>调整显示天气类型时使用的图标外观：Emoji 图标或纯文本。</span>
           </div>
-          <Select
-            className="weather-row-select"
-            value={settingsData?.iconPack === 'text' ? 'text' : 'emoji'}
-            onChange={(event) => save({ icon_pack: event.target.value }, event.target.value === 'text' ? '已切换为纯文本' : '已切换为 Emoji 图标')}
-          >
-            <option value="emoji">Emoji 图标</option>
-            <option value="text">纯文本</option>
-          </Select>
+          <div className={styles.weatherRowSelect}>
+            <Select
+              aria-label="天气图标包"
+              value={settingsData?.iconPack === 'text' ? 'text' : 'emoji'}
+              onChange={(event) => save({ icon_pack: event.target.value }, event.target.value === 'text' ? '已切换为纯文本' : '已切换为 Emoji 图标')}
+            >
+              <option value="emoji">Emoji 图标</option>
+              <option value="text">纯文本</option>
+            </Select>
+          </div>
         </div>
-        <div className="weather-row weather-row-stack">
-          <div className="weather-row-text">
-            <strong>排除的气象预警</strong>
-            <span>包含以下字符串的天气将不会发出“极端天气预警”，一行一个排除项。</span>
+        <div className={mergeClasses(styles.weatherRow, styles.weatherRowStack)}>
+          <div className={styles.weatherRowText}>
+            <strong className={styles.weatherRowName}>排除的气象预警</strong>
+            <span className={styles.weatherRowDesc}>包含以下字符串的天气将不会发出“极端天气预警”，一行一个排除项。</span>
           </div>
-          <textarea
-            className="weather-exclude-input"
+          <Textarea
+            className={styles.weatherExcludeInput}
+            resize="vertical"
+            aria-label="排除的气象预警"
             placeholder={'例如：\n小雨\n雾'}
             value={alertsDraft}
             onChange={(event) => setAlertsDraft(event.target.value)}
@@ -223,10 +262,10 @@ export default function WeatherPage({ onStatus }) {
             }, '排除的气象预警已保存')}
           />
         </div>
-        <div className="weather-row">
-          <div className="weather-row-text">
-            <strong>不使用 TLS 协议获取天气</strong>
-            <span>不建议启用。启用后，应用将通过不安全的 HTTP 协议获取定位信息（仅作为无法访问 HTTPS 时的兜底）。</span>
+        <div className={styles.weatherRow}>
+          <div className={styles.weatherRowText}>
+            <strong className={styles.weatherRowName}>不使用 TLS 协议获取天气</strong>
+            <span className={styles.weatherRowDesc}>不建议启用。启用后，应用将通过不安全的 HTTP 协议获取定位信息（仅作为无法访问 HTTPS 时的兜底）。</span>
           </div>
           <Switch
             checked={settingsData?.allowInsecureHttp === true}
@@ -236,10 +275,9 @@ export default function WeatherPage({ onStatus }) {
         </div>
       </div>
 
-      <div className="ce-modal-error" aria-live="polite">{error}</div>
-      <p className="field-help">
-        要调整天气提醒（播报时间、极端天气预警、地震预警），请转到【提醒】页面；
-        要在主界面显示天气，请在【组件设置】中添加并配置“天气”组件。
+      <div className={styles.errorText} aria-live="polite">{error}</div>
+      <p className={styles.fieldHelp}>
+        天气提醒设置见【提醒】页；主界面显示见【组件设置】。
       </p>
     </>
   );

@@ -25,12 +25,15 @@
 }
 
 [data-theme="light"] {
-    --col-current: #0a7d0a;
-    --col-break: #b8860b;
-    --col-ended: #555555;
-    --col-right: #c0392b;
-    --col-left: #0277bd;
-    --col-divider: #ccc;
+    /* 浅色：文字压深、语义色提纯，避免在浅灰绿底上发灰发脏 */
+    --col-text: #2B3035;
+    --col-current: #1F2328;
+    --col-break: #B45309;
+    --col-ended: #6B7280;
+    --col-right: #0969DA;
+    --col-left: #0969DA;
+    --col-divider: rgba(0, 0, 0, 0.14);
+    --col-accent-bar: #15803D;
 }
 
 /* 恢复提醒文字的黑色柔光描边 */

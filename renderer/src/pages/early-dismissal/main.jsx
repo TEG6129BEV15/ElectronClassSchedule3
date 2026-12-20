@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, Input } from '@fluentui/react-components';
+import { mergeClasses } from '@fluentui/react-components';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
 import { AppTheme } from '../../common/theme.jsx';
 import { useThemePack } from '../../common/themePack.js';
 import TitleBar from '../../common/TitleBar.jsx';
 import { ipcRenderer } from '../../common/electron.js';
-import '../../common/tokens.css';
-import '../../common/chrome.css';
-import './early-dismissal.css';
+import { useStyles } from './styles.js';
+
+const { Button, Field, Input } = fluentComponents;
 
 // 与主界面 getRuntimeTodayKey 相同的“当天”日期键（本地时区、不带偏移）
 function todayKey() {
@@ -18,6 +19,7 @@ function todayKey() {
 const TIME_RE = /^\d{1,2}:\d{2}(:\d{2})?$/;
 
 function EarlyDismissalApp() {
+  const styles = useStyles();
   const [timeText, setTimeText] = useState('');
   const [active, setActive] = useState(null); // { date, time } | null
   const [status, setStatus] = useState('正在读取当前状态…');
@@ -69,38 +71,39 @@ function EarlyDismissalApp() {
   return (
     <>
       <TitleBar title="提前放学" />
-      <main className="dismissal-app">
-        <p className="dismissal-intro">
+      <main className={styles.app}>
+        <p className={styles.intro}>
           提前放学是一个临时功能：输入<b>今天</b>的放学时间，该时间点之后的课程不再显示。
           设置只在当天有效，软件重启或跨天后自动恢复，不会修改任何课表配置。
         </p>
-        <section className="dismissal-panel">
-          <div className="dismissal-current">
-            <span className="dismissal-field-label">今日状态</span>
-            <strong className={active ? 'active' : ''}>
+        <section className={styles.panel}>
+          <div className={styles.current}>
+            <span className={styles.fieldLabel}>今日状态</span>
+            <strong className={mergeClasses(styles.currentValue, active && styles.currentValueActive)}>
               {active ? `已设置 · ${active.time} 放学` : '未设置 · 正常课表'}
             </strong>
           </div>
 
-          <div className="dismissal-form">
-            <label className="dismissal-field-label" htmlFor="dismissalTimeInput">今天的放学时间</label>
-            <div className="dismissal-input-row">
+          <Field
+            className={styles.form}
+            label="今天的放学时间"
+            hint="例：17:00。若放学时间落在某节课的时间段内，该节课会在放学时间点结束。"
+          >
+            <div className={styles.inputRow}>
               <Input
                 id="dismissalTimeInput"
+                className={styles.timeInput}
                 type="time"
                 value={timeText}
                 onChange={(event) => setTimeText(event.target.value)}
                 onKeyDown={(event) => { if (event.key === 'Enter') apply(); }}
               />
-              <Button className="win-primary" appearance="primary" onClick={apply}>应用</Button>
+              <Button appearance="primary" onClick={apply}>应用</Button>
               <Button disabled={!active} onClick={clear}>恢复</Button>
             </div>
-            <p className="dismissal-help">
-              例：17:00。若放学时间落在某节课的时间段内，该节课会在放学时间点结束。
-            </p>
-          </div>
+          </Field>
 
-          <div className="dismissal-status">{status}</div>
+          <div className={styles.status}>{status}</div>
         </section>
       </main>
     </>

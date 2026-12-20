@@ -1,15 +1,16 @@
 import { useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button } from '@fluentui/react-components';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
 import { AppTheme } from '../../common/theme.jsx';
 import TitleBar from '../../common/TitleBar.jsx';
 import { ipcRenderer } from '../../common/electron.js';
 import { getQueryData } from '../../common/query.js';
-import '../../common/tokens.css';
-import '../../common/chrome.css';
-import './exit-confirm.css';
+import { useStyles } from './styles.js';
+
+const { Button } = fluentComponents;
 
 function ExitConfirmApp() {
+  const styles = useStyles();
   const payload = getQueryData();
   const title = payload.title || '请确认';
   const message = payload.message || '你确定要退出程序吗?';
@@ -51,12 +52,12 @@ function ExitConfirmApp() {
   return (
     <>
       <TitleBar title={title} maximize={false} onClose={() => sendResult(0)} />
-      <div className="dialog">
-        <h1 className="dialog-title">{title}</h1>
-        <p className="dialog-subtitle">{message}</p>
-        <div className="dialog-toolbar">
+      <div className={styles.root}>
+        <h1 className={styles.title}>{title}</h1>
+        <p className={styles.subtitle}>{message}</p>
+        <div className={styles.toolbar}>
           <Button onClick={() => sendResult(0)}>{cancelText}</Button>
-          <Button className="win-primary" appearance="primary" onClick={() => sendResult(1)}>{confirmText}</Button>
+          <Button appearance="primary" onClick={() => sendResult(1)}>{confirmText}</Button>
         </div>
       </div>
     </>

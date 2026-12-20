@@ -1,7 +1,32 @@
-import { useRef, useState } from 'react';
-import { Button, Checkbox, Input, Select } from '@fluentui/react-components';
-import { Svg, ICONS } from '../../common/icons.jsx';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { mergeClasses } from '@fluentui/react-components';
+import {
+  AddRegular,
+  ArrowSyncRegular,
+  BookRegular,
+  CalendarLtrRegular,
+  CalendarRegular,
+  ChevronDownRegular,
+  ChevronUpRegular,
+  ClockRegular,
+  DeleteRegular,
+  DismissRegular,
+  GridRegular,
+  PuzzlePieceRegular,
+  ReOrderDotsVerticalRegular,
+  TextTRegular,
+  TimerRegular,
+  WeatherSunnyRegular,
+} from '@fluentui/react-icons';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
+import Select from '../../common/WinSelect.jsx';
+import DateField from '../../common/DateField.jsx';
 import { beginPointerGesture, createDragGhost } from '../../common/pointerDnd.js';
+import { contrastRatio, resolveAccentColors } from '../../common/accentColor.js';
+import { ipcRenderer } from '../../common/electron.js';
+import { useStyles } from './styles.js';
+
+const { Button, Checkbox, Field, Input, Switch } = fluentComponents;
 
 export const COMPONENT_LABELS = {
   schedule: '课表',
@@ -28,16 +53,18 @@ const COMPONENT_DESCRIPTIONS = {
 };
 
 const COMPONENT_ICONS = {
-  schedule: ICONS.componentSchedule,
-  week: ICONS.componentWeek,
-  date: ICONS.componentDate,
-  countdown: ICONS.componentCountdown,
-  time: ICONS.componentTime,
-  weather: ICONS.componentWeather,
-  customText: ICONS.componentCustomText,
-  merge: ICONS.components,
-  carousel: '<path d="M4.2 10a5.8 5.8 0 0 1 10-4M15.8 10a5.8 5.8 0 0 1-10 4"/><path d="M14.6 2.6v3.4h-3.4M5.4 17.4V14h3.4"/>',
+  schedule: <BookRegular />,
+  week: <CalendarLtrRegular />,
+  date: <CalendarRegular />,
+  countdown: <TimerRegular />,
+  time: <ClockRegular />,
+  weather: <WeatherSunnyRegular />,
+  customText: <TextTRegular />,
+  merge: <GridRegular />,
+  carousel: <ArrowSyncRegular />,
 };
+
+const isContainerType = (type) => type === 'merge' || type === 'carousel';
 
 export function normalizeDateValue(value) {
   if (!value || value === 'hidden') return '';
@@ -122,7 +149,7 @@ export function mapComponentInRows(rows, id, updater) {
 function buildNewComponent(type, settings, pluginDefs) {
   const component = { id: createComponentId(type), type, options: {} };
   if (type === 'week') component.options = { display: true };
-  if (type === 'schedule') component.options = { nextDay: 'afterSchool' };
+  if (type === 'schedule') component.options = { nextDay: 'afterSchool', visibility: 'all' };
   if (type === 'countdown') component.options = { mode: 'date', target: '', start: '', showProgress: true };
   if (type === 'time') component.options = { source: 'offset' };
   if (type === 'weather') component.options = { city: '' };
@@ -154,6 +181,7 @@ export default function ComponentsPage({
   onStatus,
   pluginComponents,
 }) {
+  const styles = useStyles();
   // 组件名称/描述/图标：内置组件 + 启用插件声明的组件
   const pluginDefs = Array.isArray(pluginComponents) ? pluginComponents : [];
   const labels = { ...COMPONENT_LABELS };
@@ -164,13 +192,16 @@ export default function ComponentsPage({
     if (!definition || !definition.type) return;
     labels[definition.type] = definition.name || definition.type;
     descriptions[definition.type] = definition.description || '插件提供的组件';
-    icons[definition.type] = ICONS.componentCustomText;
+    icons[definition.type] = <PuzzlePieceRegular />;
     pluginSchemas[definition.type] = Array.isArray(definition.options) ? definition.options : [];
   });
   const dragRef = useRef(null); // {kind:'chip', id} | {kind:'row', index} | {kind:'library', type}
   const [draggingId, setDraggingId] = useState(null);
   const [overOrder, setOverOrder] = useState(null);
   const [overRow, setOverRow] = useState(null);
+  // 容器组件（合并/轮播）子组件浮动面板：当前展开的容器 id
+  const [panelId, setPanelId] = useState(null);
+  const [overContainerId, setOverContainerId] = useState(null);
   // 触屏手势通道（HTML5 DnD 在触屏下不触发）
   const gestureRef = useRef(null);
   const ghostRef = useRef(null);
@@ -180,7 +211,19 @@ export default function ComponentsPage({
     settingsRef.current.component_layout = nextRows;
     setRows(nextRows);
     setSelectedId(null);
+    setPanelId(null);
     bump();
+  };
+
+  // 向指定容器（含嵌套容器）追加一个子组件
+  const addChildComponent = (containerId, type) => {
+    updateComponent(containerId, (current) => {
+      const children = Array.isArray(current.options?.children) ? current.options.children : [];
+      return {
+        ...current,
+        options: { ...current.options, children: [...children, buildNewComponent(type, settingsRef.current, pluginDefs)] },
+      };
+    });
   };
 
   const findChip = (id, sourceRows) => {
@@ -205,18 +248,40 @@ export default function ComponentsPage({
     }
     const targetRow = [...sourceRows[targetRowIndex]];
     const targetChipEl = event.target.closest?.('[data-component-id]');
-    let targetIndex = -1;
+    // 落在两个组件中间的空隙时，event.target 是行容器而不是某个组件
+    const rowEl = event.target.closest?.('.component-order')
+      || (targetChipEl && targetChipEl.parentElement) || null;
+    const pointerX = typeof event.clientX === 'number' ? event.clientX : null;
+    const draggedId = typeof componentIdOrObj === 'string' ? componentIdOrObj : null;
+    let insertAt = targetRow.length;
     if (targetChipEl) {
       const chipId = targetChipEl.dataset.componentId;
-      targetIndex = targetRow.findIndex((item) => item.id === chipId);
+      // 拖回自己身上：位置不变
+      if (chipId === draggedId) return;
+      const chipIndex = targetRow.findIndex((item) => item.id === chipId);
+      if (chipIndex !== -1) {
+        const rect = targetChipEl.getBoundingClientRect();
+        const insertBefore = pointerX === null || pointerX < rect.left + rect.width / 2;
+        insertAt = insertBefore ? chipIndex : chipIndex + 1;
+      }
+    } else if (rowEl) {
+      // 落在空隙里：按指针与各组件中点的位置决定插到哪，
+      // 插到第一个“中点仍在指针右侧”的组件前面；指针在所有组件右边才放到行尾。
+      // （以前的写法在空隙里找不到目标组件，会一律 push 到最右侧）
+      const chipEls = Array.from(rowEl.querySelectorAll(':scope > [data-component-id]'));
+      let domIndex = chipEls.length;
+      if (pointerX !== null) {
+        for (let i = 0; i < chipEls.length; i++) {
+          const rect = chipEls[i].getBoundingClientRect();
+          if (pointerX < rect.left + rect.width / 2) { domIndex = i; break; }
+        }
+      }
+      // DOM 里还留着正在拖动的旧组件，换算成“这一行实际剩余组件”里的插入位置
+      insertAt = chipEls.slice(0, domIndex)
+        .filter((el) => el.dataset.componentId !== draggedId)
+        .length;
     }
-    if (targetIndex === -1) {
-      targetRow.push(component);
-    } else {
-      const rect = targetChipEl.getBoundingClientRect();
-      const insertBefore = event.clientX < rect.left + rect.width / 2;
-      targetRow.splice(insertBefore ? targetIndex : targetIndex + 1, 0, component);
-    }
+    targetRow.splice(insertAt, 0, component);
     sourceRows[targetRowIndex] = targetRow;
     commitRows(sourceRows);
   };
@@ -226,6 +291,7 @@ export default function ComponentsPage({
     setDraggingId(null);
     setOverOrder(null);
     setOverRow(null);
+    setOverContainerId(null);
   };
 
   // ===== 触屏（Pointer Events）拖拽：命中检测与落点逻辑 =====
@@ -243,9 +309,23 @@ export default function ComponentsPage({
     return { rowEl, rowIndex: Number(rowEl.dataset.rowIndex), hitEl };
   };
 
+  const containerFromPoint = (x, y) => {
+    const hitEl = document.elementFromPoint(x, y);
+    const zone = hitEl?.closest?.('.container-dropzone');
+    return zone?.dataset.containerId || null;
+  };
+
   const dropComponentAt = (x, y) => {
     const drag = dragRef.current;
     if (!drag || drag.kind === 'row') return;
+    // 落在容器子组件面板的拖拽区内：作为该容器的子组件
+    if (drag.kind === 'library') {
+      const containerId = containerFromPoint(x, y);
+      if (containerId) {
+        addChildComponent(containerId, drag.type);
+        return;
+      }
+    }
     const hit = orderRowFromPoint(x, y);
     if (!hit) return;
     const fakeEvent = { target: hit.hitEl, clientX: x, preventDefault() {} };
@@ -343,19 +423,23 @@ export default function ComponentsPage({
     const gesture = beginPointerGesture(event, {
       onActivate: ({ x, y }) => {
         dragRef.current = { kind: 'library', type };
-        sourceEl.classList.add('dragging');
+        sourceEl.dataset.dragging = 'true';
         ghostRef.current = createDragGhost(sourceEl);
         ghostRef.current.move(x, y);
-        const hit = orderRowFromPoint(x, y);
+        const containerId = containerFromPoint(x, y);
+        setOverContainerId(containerId);
+        const hit = containerId ? null : orderRowFromPoint(x, y);
         setOverOrder(hit ? hit.rowIndex : null);
       },
       onMove: ({ x, y }) => {
         ghostRef.current?.move(x, y);
-        const hit = orderRowFromPoint(x, y);
+        const containerId = containerFromPoint(x, y);
+        setOverContainerId(containerId);
+        const hit = containerId ? null : orderRowFromPoint(x, y);
         setOverOrder(hit ? hit.rowIndex : null);
       },
       onEnd: ({ x, y, canceled }) => {
-        sourceEl.classList.remove('dragging');
+        delete sourceEl.dataset.dragging;
         if (!canceled) dropComponentAt(x, y);
         finishTouchGesture();
       },
@@ -461,25 +545,38 @@ export default function ComponentsPage({
     }));
   };
 
-  return (
-    <div className="panel">
-      <div className="toolbar components-toolbar" style={{ marginBottom: '14px' }}>
-        <strong>布局与组件</strong>
-        <Button className="win-small" onClick={addRow}>新增一行</Button>
-      </div>
-      <p className="field-help">从组件库拖动卡片到任意一行，可重复放置同一种组件；点击已放置的卡片可编辑当前实例。</p>
+  // 指定组件的 option 更新（容器面板内的容器与子组件共用同一条深更新通道）
+  const updateOptionFor = (id) => (field, value) => {
+    updateComponent(id, (component) => ({
+      ...component,
+      options: { ...component.options, [field]: value },
+    }));
+  };
 
-      <div className="component-rows">
-        {rows.map((components, rowIndex) => (
+  return (
+    <div className={styles.panel}>
+      <div className={styles.componentsToolbar}>
+        <strong>布局与组件</strong>
+        <Button size="small" icon={<AddRegular />} onClick={addRow}>新增一行</Button>
+      </div>
+      <p className={styles.fieldHelp}>从组件库拖动卡片到任意一行；点击已放置的卡片可编辑当前实例。</p>
+
+      <div className={styles.componentRows}>
+        {rows.map((components, rowIndex) => {
+          // 容器组件（合并/轮播）的子组件面板挂在容器所在行的正下方
+          const panelComponent = panelId && components.some((item) => item.id === panelId)
+            ? findComponentInRows(rows, panelId)
+            : null;
+          return (
+          <Fragment key={rowIndex}>
           <div
-            key={rowIndex}
-            className={`component-row${overRow === rowIndex ? ' drag-over' : ''}`}
+            className={mergeClasses(styles.componentRow, 'component-row', overRow === rowIndex && styles.componentRowOver)}
             data-row-index={rowIndex}
             onDragOver={(event) => handleRowDragOver(event, rowIndex)}
             onDrop={(event) => handleRowDrop(event, rowIndex)}
           >
             <span
-              className="component-row-title"
+              className={styles.componentRowTitle}
               draggable
               title="拖动调整行顺序"
               onPointerDown={(event) => beginRowTouchDrag(event, rowIndex)}
@@ -493,7 +590,7 @@ export default function ComponentsPage({
             </span>
             <div>
               <div
-                className={`component-order${overOrder === rowIndex ? ' drag-over' : ''}`}
+                className={mergeClasses(styles.componentOrder, 'component-order', overOrder === rowIndex && styles.componentOrderOver)}
                 data-row-index={rowIndex}
                 onDragOver={(event) => handleOrderDragOver(event, rowIndex)}
                 onDragLeave={(event) => {
@@ -510,7 +607,7 @@ export default function ComponentsPage({
                   return (
                   <div
                     key={component.id}
-                    className={`component-chip${draggingId === component.id ? ' dragging' : ''}`}
+                    className={mergeClasses(styles.componentChip, draggingId === component.id && styles.componentChipDragging)}
                     draggable
                     tabIndex={0}
                     data-component-id={component.id}
@@ -518,6 +615,7 @@ export default function ComponentsPage({
                     onClick={() => {
                       if (suppressTapRef.current) return;
                       setSelectedId(component.id);
+                      setPanelId(isContainerType(component.type) ? component.id : null);
                     }}
                     onPointerDown={(event) => beginChipTouchDrag(event, component)}
                     onDragStart={(event) => {
@@ -527,21 +625,22 @@ export default function ComponentsPage({
                     }}
                     onDragEnd={clearDragState}
                   >
-                    <span className="component-drag-handle" aria-hidden="true">
-                      <Svg size={14} viewBox="0 0 8 16" html={ICONS.dragDotsVertical} strokeWidth={0} />
+                    <span className={styles.componentDragHandle} aria-hidden="true">
+                      <ReOrderDotsVerticalRegular />
                     </span>
-                    <span className="component-type-icon">
-                      <Svg size={16} viewBox="0 0 20 20" html={icons[component.type] || ICONS.componentCustomText} strokeWidth={1.4} />
+                    <span className={styles.componentTypeIcon}>
+                      {icons[component.type] || <TextTRegular />}
                     </span>
-                    <span className="component-option">{labels[component.type] || component.type}</span>
+                    <span>{labels[component.type] || component.type}</span>
                     <Button
-                      className="chip-remove win-icon"
-                      type="button"
+                      appearance="subtle"
+                      size="small"
+                      className={styles.chipRemove}
                       disabled={removeDisabled}
                       title={removeDisabled ? '至少保留一个课表组件' : '从布局中删除'}
                       aria-label="从布局中删除"
                       onClick={(event) => removeChip(event, rowIndex, component)}
-                      icon={<Svg size={16} viewBox="0 0 16 16" html={ICONS.trash} strokeWidth={1.3} />}
+                      icon={<DeleteRegular />}
                     />
                   </div>
                   );
@@ -550,21 +649,41 @@ export default function ComponentsPage({
             </div>
             <div>
               <Button
-                className="win-icon"
-                type="button"
+                appearance="subtle"
                 disabled={rows.length === 1 || (countComponentType([components], 'schedule') > 0 && scheduleCount - countComponentType([components], 'schedule') <= 0)}
                 title={countComponentType([components], 'schedule') > 0 && scheduleCount - countComponentType([components], 'schedule') <= 0 ? '该行包含最后一个课表组件，不能删除' : '删除该行'}
                 aria-label="删除该行"
                 onClick={(event) => deleteRow(event, rowIndex)}
-                icon={<Svg size={14} viewBox="0 0 16 16" html={ICONS.trash} strokeWidth={1.3} />}
+                icon={<DeleteRegular />}
               />
             </div>
           </div>
-        ))}
+          {panelComponent && (
+            <ContainerEditor
+              component={panelComponent}
+              onOption={updateOptionFor(panelComponent.id)}
+              onClose={() => {
+                setPanelId(null);
+                setSelectedId(null);
+              }}
+              labels={labels}
+              icons={icons}
+              pluginSchemas={pluginSchemas}
+              scheduleCount={scheduleCount}
+              updateComponent={updateComponent}
+              dragRef={dragRef}
+              overContainerId={overContainerId}
+              addChild={addChildComponent}
+              clearDragState={clearDragState}
+            />
+          )}
+          </Fragment>
+          );
+        })}
       </div>
 
       <div
-        className="component-library"
+        className={styles.componentLibrary}
         onDragStart={(event) => {
           const card = event.target.closest?.('[data-library-type]');
           if (!card) return;
@@ -576,32 +695,31 @@ export default function ComponentsPage({
         {Object.keys(labels).map((type) => (
           <div
             key={type}
-            className="component-library-card"
+            className={styles.componentLibraryCard}
             draggable
             data-library-type={type}
             onPointerDown={(event) => beginLibraryTouchDrag(event, type)}
           >
-            <span className="component-type-icon">
-              <Svg size={20} viewBox="0 0 20 20" html={icons[type] || ICONS.componentCustomText} strokeWidth={1.4} />
+            <span className={styles.componentTypeIcon}>
+              {icons[type] || <TextTRegular />}
             </span>
-            <div className="component-library-text">
-              <strong>{labels[type]}</strong>
-              <span>{descriptions[type]}</span>
+            <div className={styles.componentLibraryText}>
+              <strong className={styles.componentLibraryName}>{labels[type]}</strong>
+              <span className={styles.componentLibraryDesc}>{descriptions[type]}</span>
             </div>
           </div>
         ))}
       </div>
 
-      <div className={`component-editor${selected ? ' active' : ''}`}>
+      <div className={mergeClasses(styles.componentEditor, selected && !isContainerType(selected.type) && styles.componentEditorActive)}>
         {!selected ? (
-          <div className="component-editor-empty">点击已放置的组件卡片编辑该实例的设置。</div>
-        ) : (
+          <div className={styles.componentEditorEmpty}>点击已放置的组件卡片编辑该实例的设置。</div>
+        ) : isContainerType(selected.type) ? null : (
           <>
-            <div className="component-editor-title">
-              <strong>{labels[selected.type] || selected.type}实例设置</strong>
-              <span className="field-help">{selected.id}</span>
+            <div className={styles.componentEditorTitle}>
+              <strong className={styles.componentEditorName}>{labels[selected.type] || selected.type}实例设置</strong>
             </div>
-            <div className="component-editor-fields">
+            <div className={styles.componentEditorFields}>
               <ComponentEditorFields
                 component={selected}
                 onOption={updateOption}
@@ -609,11 +727,13 @@ export default function ComponentsPage({
                 containerContext={{
                   labels,
                   icons,
-                  allTypes: Object.keys(labels),
+                  pluginSchemas,
                   scheduleCount,
                   updateComponent,
-                  selectComponent: (id) => setSelectedId(id),
-                  createChild: (type) => buildNewComponent(type, settingsRef.current, pluginDefs),
+                  dragRef,
+                  overContainerId,
+                  addChild: addChildComponent,
+                  clearDragState,
                 }}
               />
             </div>
@@ -623,12 +743,100 @@ export default function ComponentsPage({
     </div>
   );
 }
+// 强调色编辑：用户只选基础色（色相意图），深浅两套文字色自动派生；
+// 关闭自动适配后可分别覆盖浅色/深色；始终给出浅/深半透明底上的实时预览。
+function AccentColorEditor({ options, onOption }) {
+  const styles = useStyles();
+  const [draft, setDraft] = useState(null);
+  // 壁纸调色板：预览底色与对比度都按实际浅色基底计算
+  const [palette, setPalette] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    ipcRenderer.invoke('wallpaper-palette')
+      .then((value) => { if (!cancelled) setPalette(value || null); })
+      .catch(() => { /* 取不到时用兜底浅色 */ });
+    return () => { cancelled = true; };
+  }, []);
+  const lightBg = palette?.bg || '#F7F8F7';
+  const previewBg = palette
+    ? `hsla(${palette.hue}, ${palette.saturation}%, 90%, 0.92)`
+    : 'rgba(250, 251, 250, 0.92)';
+  const { base, auto, light, dark } = resolveAccentColors(options, lightBg);
+  const effectiveBase = base || '#FF3A3A';
+  const lightContrast = light ? contrastRatio(light, lightBg) : 0;
+  return (
+    <>
+      <Field label="基础颜色">
+        <Input
+          className={styles.colorInput}
+          type="color"
+          title="取色过程中不会保存，关闭取色器或点击其它位置后才保存"
+          value={draft ?? effectiveBase}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={() => {
+            if (draft && draft !== options.color) onOption('color', draft);
+            setDraft(null);
+          }}
+        />
+      </Field>
+      <Switch
+        label="自动适配浅色/深色（推荐）"
+        checked={auto}
+        onChange={(_event, data) => onOption('autoAdapt', data.checked === true)}
+      />
+      <div className={styles.accentPreview}>
+        <div
+          className={mergeClasses(styles.accentPreviewTile, styles.accentPreviewLight)}
+          style={{ '--accent-preview-bg': previewBg }}
+        >
+          <span className={styles.accentPreviewValue} style={{ '--accent-preview': light || '#2B3035' }}>169</span>
+          <span className={styles.accentPreviewBar} style={{ '--accent-preview': effectiveBase }} />
+          <span className={styles.accentPreviewLabel}>浅色（跟随壁纸）</span>
+        </div>
+        <div className={mergeClasses(styles.accentPreviewTile, styles.accentPreviewDark)}>
+          <span className={styles.accentPreviewValue} style={{ '--accent-preview': dark || '#00FF0A' }}>169</span>
+          <span className={styles.accentPreviewBar} style={{ '--accent-preview': effectiveBase }} />
+          <span className={styles.accentPreviewLabel}>深色</span>
+        </div>
+      </div>
+      <div className={styles.fieldHelp}>
+        {auto
+          ? `浅色文字色 ${light || '—'}（对比度 ${lightContrast.toFixed(1)}:1，基于壁纸色相），进度条保留基础色。`
+          : `手动文字色：浅色 ${light || '跟随基础色'} / 深色 ${dark || '跟随基础色'}`}
+      </div>
+      {lightContrast > 0 && lightContrast < 4.5 && (
+        <div className={styles.accentWarning}>
+          <span>浅色下对比度不足 4.5:1，文本可能发虚。</span>
+          <Button size="small" appearance="secondary" onClick={() => onOption('autoAdapt', true)}>自动修正</Button>
+        </div>
+      )}
+      {!auto && (
+        <div className={styles.settingsGrid}>
+          <Field label="浅色文字色">
+            <Input
+              className={styles.colorInput}
+              type="color"
+              value={light || effectiveBase}
+              onChange={(event) => onOption('colorLight', event.target.value)}
+            />
+          </Field>
+          <Field label="深色文字色">
+            <Input
+              className={styles.colorInput}
+              type="color"
+              value={dark || effectiveBase}
+              onChange={(event) => onOption('colorDark', event.target.value)}
+            />
+          </Field>
+        </div>
+      )}
+    </>
+  );
+}
 
 function ComponentEditorFields({ component, onOption, pluginSchema, containerContext }) {
+  const styles = useStyles();
   const options = component.options || {};
-  // 取色草稿：取色过程中只更新界面不落盘，失焦（关闭取色器 / 点击其它位置）后才保存
-  const [colorDraft, setColorDraft] = useState(null);
-  const draftActive = colorDraft && colorDraft.id === component.id;
   // 容器组件（合并/轮播）：子组件管理与轮播间隔
   if (component.type === 'merge' || component.type === 'carousel') {
     return (
@@ -642,29 +850,27 @@ function ComponentEditorFields({ component, onOption, pluginSchema, containerCon
   // 插件组件：按清单声明的 options 模式渲染通用表单
   if (Array.isArray(pluginSchema) && pluginSchema.length) {
     return (
-      <div className="field">
+      <div className={styles.field}>
         {pluginSchema.map((option) => {
           if (!option || !option.key) return null;
           if (option.type === 'switch') {
             return (
-              <label className="checkbox-row" key={option.key}>
-                <Checkbox
-                  checked={options[option.key] === true}
-                  onChange={(event, data) => onOption(option.key, data.checked === true)}
-                />
-                <span>{option.label}</span>
-              </label>
+              <Checkbox
+                key={option.key}
+                label={option.label}
+                checked={options[option.key] === true}
+                onChange={(event, data) => onOption(option.key, data.checked === true)}
+              />
             );
           }
           return (
-            <div key={option.key}>
-              <label>{option.label}</label>
+            <Field key={option.key} label={option.label}>
               <Input
                 type={option.type === 'number' ? 'number' : 'text'}
                 value={String(options[option.key] ?? '')}
                 onChange={(event) => onOption(option.key, event.target.value)}
               />
-            </div>
+            </Field>
           );
         })}
       </div>
@@ -672,81 +878,74 @@ function ComponentEditorFields({ component, onOption, pluginSchema, containerCon
   }
   if (component.type === 'schedule') {
     return (
-      <div className="field">
-        <label className="checkbox-row" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Checkbox
-            checked={options.showProgress !== false}
-            onChange={(event, data) => onOption('showProgress', data.checked === true)}
-          />
-          <span>显示倒计时进度条（上课/课间时间段进度）</span>
-        </label>
-        <label>次日课表</label>
-        <Select
-          value={options.nextDay || 'afterSchool'}
-          onChange={(event) => onOption('nextDay', event.target.value)}
+      <div className={styles.field}>
+        <Checkbox
+          label="显示倒计时进度条（上课/课间时间段进度）"
+          checked={options.showProgress !== false}
+          onChange={(event, data) => onOption('showProgress', data.checked === true)}
+        />
+        <Field
+          label="显示课表"
+          hint="“仅显示区间课表”只显示两条分割线之间（第一节课前、最后一节课后也算边界）的课程；区间内课程全部上完而下一区间还没开始时，提前显示下一区间并在前面标注“接下来”。"
         >
-          <option value="always">始终显示</option>
-          <option value="afterSchool">放学后显示</option>
-          <option value="never">不显示</option>
-        </Select>
-        <span className="field-help">每个课表组件独立设置</span>
+          <Select
+            value={options.visibility || 'all'}
+            onChange={(event) => onOption('visibility', event.target.value)}
+          >
+            <option value="all">显示全部课表</option>
+            <option value="hideFinished">不显示已上完的课表</option>
+            <option value="interval">仅显示区间课表</option>
+          </Select>
+        </Field>
+        <Field label="次日课表" hint="每个课表组件独立设置">
+          <Select
+            value={options.nextDay || 'afterSchool'}
+            onChange={(event) => onOption('nextDay', event.target.value)}
+          >
+            <option value="always">始终显示</option>
+            <option value="afterSchool">放学后显示</option>
+            <option value="never">不显示</option>
+          </Select>
+        </Field>
       </div>
     );
   }
   if (component.type === 'week') {
     return (
-      <label className="checkbox-row">
-        <Checkbox
-          checked={options.display !== false}
-          onChange={(event, data) => onOption('display', data.checked === true)}
-        />
-        <span>显示星期组件</span>
-      </label>
+      <Checkbox
+        label="显示星期组件"
+        checked={options.display !== false}
+        onChange={(event, data) => onOption('display', data.checked === true)}
+      />
     );
   }
   if (component.type === 'countdown') {
     return (
-      <div className="field">
-        <label>起始日期</label>
-        <Input
-          type="date"
-          value={normalizeDateValue(options.start || '')}
-          onChange={(event) => onOption('start', event.target.value)}
-        />
-        <label>终止日期</label>
-        <Input
-          type="date"
-          value={normalizeDateValue(options.target || '')}
-          onChange={(event) => onOption('target', event.target.value)}
-        />
-        <label className="checkbox-row" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Checkbox
-            checked={options.showProgress === true}
-            onChange={(event, data) => onOption('showProgress', data.checked === true)}
+      <div className={styles.field}>
+        <Field label="起始日期">
+          <DateField
+            value={normalizeDateValue(options.start || '')}
+            onChange={(next) => onOption('start', next)}
           />
-          <span>显示进度条（起始日 → 终止日）</span>
-        </label>
-        <label>倒计时文字颜色</label>
-        <input
-          type="color"
-          className="native-color"
-          title="取色过程中不会保存，关闭取色器或点击其它位置后才保存"
-          value={draftActive
-            ? colorDraft.value
-            : (/^#[0-9a-fA-F]{6}$/i.test(options.color || '') ? options.color : '#ff3a3a')}
-          onChange={(event) => setColorDraft({ id: component.id, value: event.target.value })}
-          onBlur={() => {
-            if (draftActive && colorDraft.value !== options.color) onOption('color', colorDraft.value);
-            setColorDraft(null);
-          }}
+        </Field>
+        <Field label="终止日期">
+          <DateField
+            value={normalizeDateValue(options.target || '')}
+            onChange={(next) => onOption('target', next)}
+          />
+        </Field>
+        <Checkbox
+          label="显示进度条（起始日 → 终止日）"
+          checked={options.showProgress === true}
+          onChange={(event, data) => onOption('showProgress', data.checked === true)}
         />
+        <AccentColorEditor options={options} onOption={onOption} />
       </div>
     );
   }
   if (component.type === 'time') {
     return (
-      <div className="field">
-        <label>时间来源</label>
+      <Field label="时间来源">
         <Select
           value={options.source === 'system' ? 'system' : 'offset'}
           onChange={(event) => onOption('source', event.target.value)}
@@ -754,52 +953,58 @@ function ComponentEditorFields({ component, onOption, pluginSchema, containerCon
           <option value="offset">偏移时间</option>
           <option value="system">系统时间</option>
         </Select>
-      </div>
+      </Field>
     );
   }
   if (component.type === 'weather') {
     return (
-      <div className="field">
-        <label>城市（留空则按网络自动定位）</label>
+      <Field label="城市（留空则按网络自动定位）">
         <Input
           type="text"
           placeholder="如：北京 / Shanghai"
           value={String(options.city || '')}
           onChange={(event) => onOption('city', event.target.value)}
         />
-      </div>
+      </Field>
     );
   }
   if (component.type === 'customText') {
     return (
-      <div className="field">
-        <label>显示文本</label>
-        <Input
-          type="text"
-          value={String(options.text || '')}
-          onChange={(event) => onOption('text', event.target.value)}
-        />
-      </div>
+      <>
+        <Field label="显示文本">
+          <Input
+            type="text"
+            value={String(options.text || '')}
+            onChange={(event) => onOption('text', event.target.value)}
+          />
+        </Field>
+        <AccentColorEditor options={options} onOption={onOption} />
+      </>
     );
   }
-  return <div className="component-editor-empty">该组件暂无特定设置。</div>;
+  return <div className={styles.componentEditorEmpty}>该组件暂无特定设置。</div>;
 }
-
-// ===== 容器组件（合并/轮播）编辑器：按钮式管理子组件，支持套娃嵌套 =====
+// ===== 容器组件（合并/轮播）子组件浮动面板：拖入组件库卡片添加子组件，点击子组件即编辑 =====
 function ContainerEditor({
   component,
   onOption,
+  onClose,
   labels,
   icons,
-  allTypes,
+  pluginSchemas,
   scheduleCount,
   updateComponent,
-  selectComponent,
-  createChild,
+  dragRef,
+  overContainerId,
+  addChild,
+  clearDragState,
 }) {
+  const styles = useStyles();
   const options = component.options || {};
   const children = Array.isArray(options.children) ? options.children : [];
-  const [addType, setAddType] = useState('week');
+  const [editingId, setEditingId] = useState(null);
+  const [mouseOver, setMouseOver] = useState(false);
+  const editingChild = children.find((child) => child.id === editingId) || null;
 
   // 子级列表整体替换（增/删/排序）：经深映射产出新 rows 引用触发落盘
   const setChildren = (nextChildren) => {
@@ -820,66 +1025,157 @@ function ContainerEditor({
   const removeChild = (child) => {
     const subtreeSchedules = countComponentType([[child]], 'schedule');
     if (subtreeSchedules > 0 && scheduleCount - subtreeSchedules <= 0) return;
+    if (child.id === editingId) setEditingId(null);
     setChildren(children.filter((item) => item.id !== child.id));
   };
 
+  // 子组件设置表单沿用同一套字段渲染（子级为容器时可继续套娃）
+  const childContext = {
+    labels,
+    icons,
+    pluginSchemas,
+    scheduleCount,
+    updateComponent,
+    dragRef,
+    overContainerId,
+    addChild,
+    clearDragState,
+  };
+
+  const dragOver = mouseOver || overContainerId === component.id;
+
   return (
-    <div className="field container-editor">
-      {component.type === 'carousel' && (
-        <>
-          <label>切换间隔（秒）</label>
-          <Input
-            type="number"
-            min={1}
-            step={1}
-            value={String(options.interval ?? 5)}
-            onChange={(event) => onOption('interval', Math.max(1, Math.round(Number(event.target.value) || 5)))}
+    <div className={styles.containerPanel} data-container-id={component.id}>
+      <div className={styles.containerPanelHead}>
+        <strong className={styles.containerPanelTitle}>此组件的子组件</strong>
+        {onClose && (
+          <Button
+            appearance="subtle"
+            type="button"
+            title="关闭"
+            aria-label="关闭"
+            onClick={onClose}
+            icon={<DismissRegular />}
           />
-        </>
-      )}
-      <label>子组件（{children.length}）</label>
-      <div className="container-children">
-        {children.length === 0 && (
-          <div className="component-editor-empty">暂无子组件，请在下方选择类型后添加。</div>
         )}
-        {children.map((child, index) => {
-          const childSchedules = countComponentType([[child]], 'schedule');
-          const removeDisabled = childSchedules > 0 && scheduleCount - childSchedules <= 0;
-          return (
-            <div className="container-child" key={child.id}>
-              <span className="component-type-icon">
-                <Svg size={16} viewBox="0 0 20 20" html={icons[child.type] || ICONS.componentCustomText} strokeWidth={1.4} />
-              </span>
-              <span className="container-child-label">{labels[child.type] || child.type}</span>
-              <div className="container-child-actions">
-                <Button className="win-small" type="button" disabled={index === 0} onClick={() => moveChild(index, -1)}>上移</Button>
-                <Button className="win-small" type="button" disabled={index === children.length - 1} onClick={() => moveChild(index, 1)}>下移</Button>
-                <Button className="win-small" type="button" onClick={() => selectComponent(child.id)}>编辑</Button>
-                <Button
-                  className="win-small"
-                  type="button"
-                  disabled={removeDisabled}
-                  title={removeDisabled ? '至少保留一个课表组件' : '从容器中删除'}
-                  onClick={() => removeChild(child)}
-                >
-                  删除
-                </Button>
+      </div>
+      <div className={styles.containerPanelBody}>
+        {component.type === 'carousel' && (
+          <div className={styles.containerInterval}>
+            <Field label="切换间隔（秒）">
+              <Input
+                type="number"
+                input={{ min: 1, step: 1 }}
+                value={String(options.interval ?? 5)}
+                onChange={(event) => onOption('interval', Math.max(1, Math.round(Number(event.target.value) || 5)))}
+              />
+            </Field>
+          </div>
+        )}
+        <div
+          className={mergeClasses(styles.containerDropzone, 'container-dropzone', dragOver && styles.containerDropzoneOver)}
+          data-container-id={component.id}
+          onDragOver={(event) => {
+            if (dragRef?.current?.kind !== 'library') return;
+            event.preventDefault();
+            event.stopPropagation();
+            event.dataTransfer.dropEffect = 'copy';
+            setMouseOver(true);
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setMouseOver(false);
+          }}
+          onDrop={(event) => {
+            const drag = dragRef?.current;
+            if (!drag || drag.kind !== 'library') return;
+            event.preventDefault();
+            event.stopPropagation();
+            setMouseOver(false);
+            addChild(component.id, drag.type);
+            clearDragState?.();
+          }}
+        >
+          {children.map((child, index) => {
+            const childSchedules = countComponentType([[child]], 'schedule');
+            const removeDisabled = childSchedules > 0 && scheduleCount - childSchedules <= 0;
+            return (
+              <div
+                key={child.id}
+                className={mergeClasses(styles.containerChild, editingId === child.id && styles.containerChildActive)}
+                role="button"
+                tabIndex={0}
+                title="点击设置该子组件"
+                onClick={() => setEditingId(editingId === child.id ? null : child.id)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    setEditingId(child.id);
+                  }
+                }}
+              >
+                <span className={styles.componentTypeIcon}>
+                  {icons[child.type] || <TextTRegular />}
+                </span>
+                <span className={styles.containerChildLabel}>{labels[child.type] || child.type}</span>
+                <span className={styles.containerChildActions} onClick={(event) => event.stopPropagation()}>
+                  <Button
+                    appearance="subtle"
+                    size="small"
+                    type="button"
+                    disabled={index === 0}
+                    title="上移"
+                    aria-label="上移"
+                    onClick={() => moveChild(index, -1)}
+                    icon={<ChevronUpRegular />}
+                  />
+                  <Button
+                    appearance="subtle"
+                    size="small"
+                    type="button"
+                    disabled={index === children.length - 1}
+                    title="下移"
+                    aria-label="下移"
+                    onClick={() => moveChild(index, 1)}
+                    icon={<ChevronDownRegular />}
+                  />
+                  <Button
+                    appearance="subtle"
+                    size="small"
+                    type="button"
+                    disabled={removeDisabled}
+                    title={removeDisabled ? '至少保留一个课表组件' : '从容器中删除'}
+                    aria-label="从容器中删除"
+                    onClick={() => removeChild(child)}
+                    icon={<DeleteRegular />}
+                  />
+                </span>
               </div>
+            );
+          })}
+          <span className={styles.containerDropzoneHint}>
+            {children.length ? '继续拖入组件库卡片可添加更多子组件' : '从上方组件库拖动卡片到此处添加子组件'}
+          </span>
+        </div>
+        {editingChild && (
+          <div className={styles.containerChildEditor}>
+            <div className={styles.containerChildEditorHead}>
+              <strong>{labels[editingChild.type] || editingChild.type} 设置</strong>
+              <Button size="small" type="button" onClick={() => setEditingId(null)}>收起</Button>
             </div>
-          );
-        })}
+            <div className={styles.componentEditorFields}>
+              <ComponentEditorFields
+                component={editingChild}
+                onOption={(field, value) => updateComponent(editingChild.id, (current) => ({
+                  ...current,
+                  options: { ...current.options, [field]: value },
+                }))}
+                pluginSchema={pluginSchemas?.[editingChild.type] || null}
+                containerContext={childContext}
+              />
+            </div>
+          </div>
+        )}
       </div>
-      <div className="container-add">
-        <Select value={addType} onChange={(event) => setAddType(event.target.value)}>
-          {allTypes.map((type) => (
-            <option key={type} value={type}>{labels[type] || type}</option>
-          ))}
-        </Select>
-        <Button className="win-small" type="button" onClick={() => setChildren([...children, createChild(addType)])}>
-          添加子组件
-        </Button>
-      </div>
-      <p className="field-help">子组件可继续选择“合并”“轮播”实现套娃堆叠；点击“编辑”可进入该子组件的设置。</p>
     </div>
   );
 }

@@ -17,6 +17,8 @@ function render(items) {
         const row = document.createElement('div');
         row.className = 'item';
         row.dataset.id = item.id;
+        // 危险项（重启 / 退出）：默认与普通项一致，只在其悬停时变红
+        if (item.danger) row.classList.add('danger');
         if (item.disabled) {
             row.classList.add('disabled');
             row.setAttribute('aria-disabled', 'true');

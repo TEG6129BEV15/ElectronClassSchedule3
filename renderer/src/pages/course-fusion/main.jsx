@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, Checkbox } from '@fluentui/react-components';
+import { mergeClasses } from '@fluentui/react-components';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
+import { CheckmarkCircleFilled, CircleRegular } from '@fluentui/react-icons';
 import { AppTheme } from '../../common/theme.jsx';
 import { useThemePack } from '../../common/themePack.js';
 import TitleBar from '../../common/TitleBar.jsx';
 import { ipcRenderer } from '../../common/electron.js';
 import { query } from '../../common/query.js';
-import '../../common/tokens.css';
-import '../../common/chrome.css';
-import './course-fusion.css';
+import { useStyles } from './styles.js';
+
+const { Button, Checkbox } = fluentComponents;
 
 // 只能融合主窗当前正在加载的课表（使用“加载临时课表”时即为临时日程）
 const initialDayIndex = Number(query.get('dayIndex'));
@@ -16,6 +18,7 @@ const dayIndex = Number.isInteger(initialDayIndex) ? initialDayIndex : 0;
 const isTemporary = query.get('temp') === '1';
 
 function CourseFusionApp() {
+  const styles = useStyles();
   const [config, setConfig] = useState(null);
   const [loadError, setLoadError] = useState(false);
   const [selected, setSelected] = useState([]);
@@ -100,68 +103,92 @@ function CourseFusionApp() {
   return (
     <>
       <TitleBar title="课程融合" />
-      <main className="fusion-app">
-        <p className="fusion-intro">
+      <main className={styles.app}>
+        <p className={styles.intro}>
           以下为主界面当前加载的课表{isTemporary ? '（临时课表）' : ''}，选择其中两节课，融合区间内的课程会显示为一节。此操作仅在本次运行中生效，重启后自动恢复。
         </p>
-        <section className="fusion-panel">
-          <div className="fusion-current">
-            <span className="fusion-field-label">当前课表</span>
-            <strong>
+        <section className={styles.panel}>
+          <div className={styles.current}>
+            <span className={styles.fieldLabel}>当前课表</span>
+            <strong className={styles.currentName}>
               {dayLabel}{dayEnglish ? ` · ${dayEnglish}` : ''}
-              {isTemporary && <em className="fusion-temp-tag">临时</em>}
+              {isTemporary && <em className={styles.tempTag}>临时</em>}
             </strong>
           </div>
 
           {hasLessons ? (
-            <div className="lessons">
+            <div className={styles.lessons}>
               {classList.map((value, index) => (
-                <button
-                  type="button"
+                <Button
                   key={index}
-                  className={`lesson${selected.includes(index) ? ' selected' : ''}`}
+                  appearance="outline"
                   onClick={() => selectLesson(index)}
+                  className={mergeClasses(
+                    styles.lessonButton,
+                    selected.includes(index) && styles.tileSelected,
+                  )}
                 >
-                  <small>第 {index + 1} 节</small>
-                  {displayValue(value)}
-                </button>
+                  <span className={styles.tileText}>
+                    <span className={styles.lessonMeta}>第 {index + 1} 节</span>
+                    <span className={mergeClasses(
+                      styles.lessonName,
+                      selected.includes(index) && styles.tileNameSelected,
+                    )}
+                    >
+                      {displayValue(value)}
+                    </span>
+                  </span>
+                </Button>
               ))}
             </div>
           ) : (
-            <div className="empty fusion-empty">当前加载的课表中没有可融合的课程。</div>
+            <div className={styles.empty}>当前加载的课表中没有可融合的课程。</div>
           )}
 
-          <div className={`choices${choicesVisible ? ' visible' : ''}`}>
-            <label className="fusion-field-label">融合成哪一科目</label>
-            <p className="fusion-intro" style={{ margin: '4px 0 10px' }}>
+          <div className={mergeClasses(styles.choices, choicesVisible && styles.choicesVisible)}>
+            <span className={styles.fieldLabel}>融合成哪一科目</span>
+            <p className={mergeClasses(styles.intro, styles.choicesHint)}>
               可选项来自“课表配置编辑器 - 科目名称”中配置的全部科目，融合区间内的课程将统一显示为所选科目。
             </p>
-            <div className="target-list">
+            <div className={styles.targetList}>
               {subjectEntries.length === 0 ? (
-                <div className="empty fusion-empty">“科目名称”中暂无科目，请先在课表配置编辑器中添加。</div>
+                <div className={styles.empty}>“科目名称”中暂无科目，请先在课表配置编辑器中添加。</div>
               ) : subjectEntries.map(([shortName, fullName]) => (
-                <button
-                  type="button"
+                <Button
                   key={shortName}
-                  className={`target${target === shortName ? ' selected' : ''}`}
+                  appearance="outline"
                   onClick={() => { setTarget(shortName); }}
+                  icon={(
+                    <span className={target === shortName ? styles.targetIconSelected : styles.targetIcon}>
+                      {target === shortName ? <CheckmarkCircleFilled /> : <CircleRegular />}
+                    </span>
+                  )}
+                  className={mergeClasses(
+                    styles.targetButton,
+                    target === shortName && styles.tileSelected,
+                  )}
                 >
-                  <input type="radio" readOnly checked={target === shortName} tabIndex={-1} />
                   {displayValue(shortName)}
                   {fullName ? `：${fullName}` : ''}
-                </button>
+                </Button>
               ))}
             </div>
-            <label className="fusion-option">
-              <Checkbox checked={ignoreBreak} onChange={(event, data) => setIgnoreBreak(data.checked)} />
-              忽略融合区间内的下课时间
-            </label>
+            <Checkbox
+              className={styles.optionCheckbox}
+              label="忽略融合区间内的下课时间"
+              checked={ignoreBreak}
+              onChange={(event, data) => setIgnoreBreak(data.checked)}
+            />
           </div>
 
-          <div className="fusion-status">{status}</div>
-          <div className="fusion-actions">
+          <div className={styles.status}>{status}</div>
+          <div className={styles.actions}>
             <Button onClick={resetFusion}>恢复原课表</Button>
-            <Button className="win-primary fusion-apply" appearance="primary" disabled={!canApply || loadError || !hasLessons} onClick={applyFusion}>
+            <Button
+              appearance="primary"
+              disabled={!canApply || loadError || !hasLessons}
+              onClick={applyFusion}
+            >
               应用融合
             </Button>
           </div>

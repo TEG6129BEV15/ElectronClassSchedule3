@@ -1,15 +1,17 @@
 import { useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button } from '@fluentui/react-components';
+import { mergeClasses } from '@fluentui/react-components';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
 import { AppTheme } from '../../common/theme.jsx';
 import TitleBar from '../../common/TitleBar.jsx';
 import { ipcRenderer } from '../../common/electron.js';
 import { getQueryData } from '../../common/query.js';
-import '../../common/tokens.css';
-import '../../common/chrome.css';
-import './schedule-dialog.css';
+import { useStyles } from './styles.js';
+
+const { Button } = fluentComponents;
 
 function ScheduleDialogApp() {
+  const styles = useStyles();
   const payload = getQueryData();
   const title = payload.title || '配置课表';
   const message = payload.message || '请选择操作';
@@ -53,21 +55,24 @@ function ScheduleDialogApp() {
   return (
     <>
       <TitleBar title={title} />
-      <div className="dialog">
-        <h1 className="dialog-title">{title}</h1>
-        <p className="dialog-subtitle">{message}</p>
-        <div className="button-list">
+      <div className={styles.root}>
+        <h1 className={styles.title}>{title}</h1>
+        <p className={styles.subtitle}>{message}</p>
+        <div className={styles.buttonList}>
           {buttons.map((label, index) => (
             <Button
               key={index}
-              className={`option-btn${index === defaultIndex ? ' option-default' : ''}`}
+              className={mergeClasses(
+                styles.optionButton,
+                index === defaultIndex && styles.optionDefault,
+              )}
               onClick={() => choose(index)}
             >
               {String(label)}
             </Button>
           ))}
         </div>
-        <div className="dialog-toolbar">
+        <div className={styles.toolbar}>
           <Button onClick={cancel}>取消</Button>
         </div>
       </div>

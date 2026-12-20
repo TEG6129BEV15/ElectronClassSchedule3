@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Switch, Input, Select } from '@fluentui/react-components';
-import { Svg, ICONS } from '../../common/icons.jsx';
+import { mergeClasses } from '@fluentui/react-components';
+import { AddRegular, DeleteRegular, DismissRegular } from '@fluentui/react-icons';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
+import Select from '../../common/WinSelect.jsx';
+import { useStyles } from './styles.js';
+
+const { Button, Input, Switch } = fluentComponents;
 
 // 自动化规则：条件集全部满足时执行动作集。
 // 事件条件：class_start_offset(上课) / class_end_offset(下课) / dismissal_offset(放学) /
@@ -78,6 +83,7 @@ function uid() {
 }
 
 export default function AutomationPage({ automationRules, onChange }) {
+  const styles = useStyles();
   const [rules, setRules] = useState(Array.isArray(automationRules) ? automationRules : []);
 
   // 设置窗口打开时配置异步加载：加载完成后 prop 才从 [] 变为实际规则，
@@ -171,20 +177,20 @@ export default function AutomationPage({ automationRules, onChange }) {
       return (
         <>
           <Select
+            className={styles.ruleOffsetSelect}
+            aria-label="偏移方式"
             value={cond.offset_kind || 'at'}
             onChange={(e) => updateCondition(rule.id, cond.id, { offset_kind: e.target.value })}
-            style={{ minWidth: 84 }}
           >
             {OFFSET_KINDS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </Select>
           <Input
+            className={styles.ruleSecondsInput}
+            aria-label="偏移秒数"
             type="number"
-            min="0"
-            step="1"
+            input={{ min: 0, step: 1 }}
             value={String(cond.seconds ?? 0)}
             onChange={(e) => updateCondition(rule.id, cond.id, { seconds: Number(e.target.value) || 0 })}
-            placeholder="秒"
-            style={{ width: 90 }}
           />
         </>
       );
@@ -192,19 +198,21 @@ export default function AutomationPage({ automationRules, onChange }) {
     if (cond.type === 'app_launch') {
       return (
         <Input
+          className={styles.ruleGrow}
+          aria-label="进程名"
           value={cond.value || ''}
           onChange={(e) => updateCondition(rule.id, cond.id, { value: e.target.value })}
           placeholder="进程名，如 notepad.exe"
-          style={{ flex: 1 }}
         />
       );
     }
     if (cond.type === 'time_state_is') {
       return (
         <Select
+          className={styles.ruleGrow}
+          aria-label="时间状态"
           value={cond.value || 'class'}
           onChange={(e) => updateCondition(rule.id, cond.id, { value: e.target.value })}
-          style={{ flex: 1 }}
         >
           {TIME_STATES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
         </Select>
@@ -212,13 +220,14 @@ export default function AutomationPage({ automationRules, onChange }) {
     }
     return (
       <Input
+        className={styles.ruleGrow}
+        aria-label="条件值"
         value={cond.value || ''}
         onChange={(e) => updateCondition(rule.id, cond.id, { value: e.target.value })}
         placeholder={cond.type === 'time' ? 'HH:MM'
           : cond.type === 'day_of_week' ? '1-7 (周一=1)'
             : cond.type === 'class_start' || cond.type === 'class_end' ? '节次索引'
               : '课程名（支持包含匹配）'}
-        style={{ flex: 1 }}
       />
     );
   };
@@ -227,9 +236,10 @@ export default function AutomationPage({ automationRules, onChange }) {
     if (act.type === 'switch_position') {
       return (
         <Select
+          className={styles.ruleGrow}
+          aria-label="窗口位置"
           value={act.value}
           onChange={(e) => updateAction(rule.id, act.id, { value: e.target.value })}
-          style={{ flex: 1 }}
         >
           {POSITION_OPTIONS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
         </Select>
@@ -238,9 +248,10 @@ export default function AutomationPage({ automationRules, onChange }) {
     if (act.type === 'set_countdown_style') {
       return (
         <Select
+          className={styles.ruleGrow}
+          aria-label="倒计时样式"
           value={act.value}
           onChange={(e) => updateAction(rule.id, act.id, { value: e.target.value })}
-          style={{ flex: 1 }}
         >
           {COUNTDOWN_STYLES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
         </Select>
@@ -250,20 +261,21 @@ export default function AutomationPage({ automationRules, onChange }) {
       return (
         <>
           <Input
+            className={styles.ruleShutdownInput}
+            aria-label="延时秒数"
             type="number"
-            min="0"
-            step="1"
+            input={{ min: 0, step: 1 }}
             value={String(act.value ?? 60)}
             onChange={(e) => updateAction(rule.id, act.id, { value: Number(e.target.value) || 0 })}
-            placeholder="延时秒数"
-            style={{ width: 110 }}
           />
-          <span className="field-help" style={{ whiteSpace: 'nowrap' }}>秒后关机</span>
+          <span className={styles.inlineHelp}>秒后关机</span>
         </>
       );
     }
     return (
       <Input
+        className={styles.ruleGrow}
+        aria-label="动作值"
         value={act.value || ''}
         onChange={(e) => updateAction(rule.id, act.id, { value: e.target.value })}
         placeholder={act.type === 'show_reminder' ? '提醒文字'
@@ -271,90 +283,116 @@ export default function AutomationPage({ automationRules, onChange }) {
             : act.type === 'open_app' ? '应用路径，如 C:\\Program Files\\app.exe'
               : act.type === 'exec_command' ? '命令行，如 shutdown /a'
                 : '课表名'}
-        style={{ flex: 1 }}
       />
     );
   };
 
   return (
     <>
-      <div className="page-header">
-        <h1 className="page-title">自动化</h1>
-        <p className="page-intro">
+      <div className={styles.pageHeader}>
+        <h1 className={styles.pageTitle}>自动化</h1>
+        <p className={styles.pageIntro}>
           设置规则集，满足条件时自动执行对应动作（可选"全部满足"或"满足任意"），动作按顺序执行。
           上课/下课/放学/时间状态改变可配合 前/时/后 与秒数偏移；运行指定应用在所选进程出现时触发。
         </p>
       </div>
-      <div className="panel">
-        <div className="theme-packs-toolbar">
-          <h3>规则列表</h3>
-          <Button className="win-small" onClick={addRule}>
-            <Svg size={16} viewBox="0 0 24 24" html={ICONS.basicSettings} /> 新增规则
+      <div className={styles.panel}>
+        <div className={styles.listToolbar}>
+          <h3 className={styles.panelTitle}>规则列表</h3>
+          <Button size="small" icon={<AddRegular />} onClick={addRule}>
+            新增规则
           </Button>
         </div>
         {rules.length === 0 ? (
-          <div className="empty">暂无自动化规则，点击"新增规则"创建。</div>
+          <div className={styles.empty}>暂无自动化规则，点击"新增规则"创建。</div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className={styles.ruleList}>
             {rules.map((rule) => (
-              <div key={rule.id} className="theme-pack-card" style={{ display: 'block', cursor: 'default' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+              <div key={rule.id} className={mergeClasses(styles.packCard, styles.ruleCard)}>
+                <div className={styles.ruleHead}>
                   <Input
+                    className={styles.ruleGrow}
+                    aria-label="规则名称"
                     value={rule.name}
                     onChange={(e) => updateRule(rule.id, { name: e.target.value })}
-                    style={{ flex: 1 }}
                   />
                   <Switch
                     checked={rule.enabled}
+                    aria-label="启用规则"
                     onChange={(_e, d) => updateRule(rule.id, { enabled: d.checked })}
                   />
-                  <Button className="win-small" onClick={() => removeRule(rule.id)}>删除</Button>
+                  <Button size="small" icon={<DeleteRegular />} onClick={() => removeRule(rule.id)}>
+                    删除
+                  </Button>
                 </div>
 
-                <div style={{ marginBottom: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '4px 0' }}>
-                    <span className="field-help">条件</span>
+                <div className={styles.ruleSection}>
+                  <div className={styles.ruleSectionHead}>
+                    <span className={styles.fieldHelp}>条件</span>
                     <Select
+                      className={styles.ruleGrowSelect}
+                      aria-label="条件匹配方式"
                       value={rule.matchMode || 'all'}
                       onChange={(e) => updateRule(rule.id, { matchMode: e.target.value })}
-                      style={{ minWidth: 120 }}
                     >
                       <option value="all">全部满足</option>
                       <option value="any">满足任意</option>
                     </Select>
                   </div>
                   {rule.conditions.map((cond) => (
-                    <div key={cond.id} style={{ display: 'flex', gap: 6, marginBottom: 4, alignItems: 'center' }}>
+                    <div key={cond.id} className={styles.ruleLine}>
                       <Select
+                        className={styles.ruleGrowSelect}
+                        aria-label="条件类型"
                         value={cond.type}
                         onChange={(e) => changeConditionType(rule.id, cond.id, e.target.value)}
-                        style={{ minWidth: 120 }}
                       >
                         {CONDITION_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                       </Select>
                       {renderConditionFields(rule, cond)}
-                      <Button className="win-small" onClick={() => removeCondition(rule.id, cond.id)}>×</Button>
+                      <Button
+                        appearance="subtle"
+                        size="small"
+                        icon={<DismissRegular />}
+                        title="删除条件"
+                        aria-label="删除条件"
+                        onClick={() => removeCondition(rule.id, cond.id)}
+                      />
                     </div>
                   ))}
-                  <Button className="win-small" onClick={() => addCondition(rule.id)}>+ 条件</Button>
+                  <Button appearance="subtle" size="small" icon={<AddRegular />} onClick={() => addCondition(rule.id)}>
+                    条件
+                  </Button>
                 </div>
 
                 <div>
-                  <div className="field-help" style={{ margin: '4px 0' }}>动作</div>
+                  <div className={styles.ruleSectionHead}>
+                    <span className={styles.fieldHelp}>动作</span>
+                  </div>
                   {rule.actions.map((act) => (
-                    <div key={act.id} style={{ display: 'flex', gap: 6, marginBottom: 4, alignItems: 'center' }}>
+                    <div key={act.id} className={styles.ruleLine}>
                       <Select
+                        className={styles.ruleGrowSelect}
+                        aria-label="动作类型"
                         value={act.type}
                         onChange={(e) => changeActionType(rule.id, act.id, e.target.value)}
-                        style={{ minWidth: 120 }}
                       >
                         {ACTION_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                       </Select>
                       {renderActionFields(rule, act)}
-                      <Button className="win-small" onClick={() => removeAction(rule.id, act.id)}>×</Button>
+                      <Button
+                        appearance="subtle"
+                        size="small"
+                        icon={<DismissRegular />}
+                        title="删除动作"
+                        aria-label="删除动作"
+                        onClick={() => removeAction(rule.id, act.id)}
+                      />
                     </div>
                   ))}
-                  <Button className="win-small" onClick={() => addAction(rule.id)}>+ 动作</Button>
+                  <Button appearance="subtle" size="small" icon={<AddRegular />} onClick={() => addAction(rule.id)}>
+                    动作
+                  </Button>
                 </div>
               </div>
             ))}

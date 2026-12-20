@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, Checkbox } from '@fluentui/react-components';
+import { mergeClasses } from '@fluentui/react-components';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
 import { AppTheme } from '../../common/theme.jsx';
 import { useThemePack } from '../../common/themePack.js';
 import TitleBar from '../../common/TitleBar.jsx';
 import { ipcRenderer } from '../../common/electron.js';
 import { getQueryData } from '../../common/query.js';
-import '../../common/tokens.css';
-import '../../common/chrome.css';
-import './temp-adjust.css';
+import { useStyles } from './styles.js';
+
+const { Button, Checkbox } = fluentComponents;
 
 const initialContext = getQueryData();
 const context = {
@@ -48,22 +49,33 @@ function formatDate(dateKey) {
   return `${year}年${Number(month)}月${Number(day)}日`;
 }
 
-function LessonButton({ lesson, position, selected, disabled, subjectName, onClick }) {
+function LessonButton({ lesson, position, selected, disabled, subjectName, onClick, compact }) {
+  const styles = useStyles();
   return (
-    <button
-      type="button"
-      className={`lesson-button${selected ? ' selected' : ''}`}
+    <Button
+      appearance="outline"
       aria-pressed={selected}
       disabled={disabled}
       onClick={onClick}
+      className={mergeClasses(
+        styles.tile,
+        styles.lessonButton,
+        compact && styles.weekLessonButton,
+        selected && styles.tileSelected,
+      )}
     >
-      <small>第 {position + 1} 节 · {lesson.startTime}</small>
-      <span>{subjectName(lesson.subject)}</span>
-    </button>
+      <span className={styles.tileText}>
+        <span className={styles.tileMeta}>第 {position + 1} 节 · {lesson.startTime}</span>
+        <span className={mergeClasses(styles.tileName, selected && styles.tileNameSelected)}>
+          {subjectName(lesson.subject)}
+        </span>
+      </span>
+    </Button>
   );
 }
 
 function TempAdjustApp() {
+  const styles = useStyles();
   const [view, setView] = useState('day');
   const [selection, setSelection] = useState([]);
   const [notice, setNotice] = useState('');
@@ -195,13 +207,14 @@ function TempAdjustApp() {
     }
   };
 
-  const renderLesson = (lesson, position) => {
+  const renderLesson = (lesson, position, compact = false) => {
     const id = `lesson:${lessonKey(lesson)}`;
     return (
       <LessonButton
         key={id}
         lesson={lesson}
         position={position}
+        compact={compact}
         selected={selection.some((item) => item.id === id)}
         disabled={submitting}
         subjectName={subjectName}
@@ -210,25 +223,35 @@ function TempAdjustApp() {
     );
   };
 
-  const renderSubjects = () => (
-    <div className="subject-list">
+  const renderSubjects = (listClassName) => (
+    <div className={listClassName}>
       {context.subjects.length === 0 ? (
-        <div className="adjust-empty">“科目名称”中暂无可用科目。</div>
+        <div className={styles.empty}>“科目名称”中暂无可用科目。</div>
       ) : context.subjects.map((subject) => {
         const id = `subject:${subject.value}`;
         const selected = selection.some((item) => item.id === id);
         return (
-          <button
-            type="button"
+          <Button
             key={id}
-            className={`subject-button${selected ? ' selected' : ''}`}
+            appearance="outline"
             aria-pressed={selected}
             disabled={submitting}
             onClick={() => selectSubject(subject)}
+            className={mergeClasses(
+              styles.tile,
+              styles.subjectButton,
+              selected && styles.tileSelected,
+            )}
           >
-            <span>{subject.name}</span>
-            {subject.name !== subject.value && <small>{subject.value}</small>}
-          </button>
+            <span className={styles.tileText}>
+              <span className={mergeClasses(styles.tileName, selected && styles.tileNameSelected)}>
+                {subject.name}
+              </span>
+              {subject.name !== subject.value && (
+                <span className={styles.subjectValue}>{subject.value}</span>
+              )}
+            </span>
+          </Button>
         );
       })}
     </div>
@@ -254,95 +277,94 @@ function TempAdjustApp() {
   return (
     <>
       <TitleBar title="临时调课" />
-      <main className="temp-adjust-app">
-        <p className="adjust-intro">
+      <main className={styles.app}>
+        <p className={styles.intro}>
           点击两节课可互换，点击一节课和一个科目可替换。默认仅本周有效；勾选“始终更改”后将写入当前课表配置文件，并作用于所有共用该课表条目的日期。
         </p>
 
         {contextValid && view === 'day' && (
-          <div className="day-layout">
-            <section className="adjust-pane today-pane">
-              <div className="pane-header">
-                <div>
-                  <h2>当日课表</h2>
-                  <p>{formatDate(context.today)} · {weekdays[context.days.indexOf(todaySchedule)] || ''}</p>
+          <div className={styles.dayLayout}>
+            <section className={styles.pane}>
+              <div className={styles.paneHeader}>
+                <div className={styles.paneHeading}>
+                  <h2 className={styles.paneTitle}>当日课表</h2>
+                  <p className={styles.paneMeta}>
+                    {formatDate(context.today)} · {weekdays[context.days.indexOf(todaySchedule)] || ''}
+                  </p>
                 </div>
-                <span>{todaySchedule?.title || '未配置课表'}</span>
+                <span className={styles.paneTag}>{todaySchedule?.title || '未配置课表'}</span>
               </div>
-              <div className="lesson-list">
+              <div className={styles.lessonList}>
                 {todaySchedule?.lessons?.length
-                  ? todaySchedule.lessons.map(renderLesson)
-                  : <div className="adjust-empty">当日没有可调整的课程。</div>}
+                  ? todaySchedule.lessons.map((lesson, position) => renderLesson(lesson, position))
+                  : <div className={styles.empty}>当日没有可调整的课程。</div>}
               </div>
             </section>
 
-            <section className="adjust-pane subjects-pane">
-              <div className="pane-header">
-                <div>
-                  <h2>全部科目</h2>
-                  <p>来自“课表配置编辑器 · 科目名称”</p>
+            <section className={styles.pane}>
+              <div className={styles.paneHeader}>
+                <div className={styles.paneHeading}>
+                  <h2 className={styles.paneTitle}>全部科目</h2>
+                  <p className={styles.paneMeta}>来自“课表配置编辑器 · 科目名称”</p>
                 </div>
               </div>
-              {renderSubjects()}
+              {renderSubjects(styles.subjectList)}
             </section>
           </div>
         )}
 
         {contextValid && view === 'week' && (
-          <div className="week-view">
-            <div className="week-scroll">
-              <div className="week-grid">
+          <div className={styles.weekView}>
+            <div className={styles.weekScroll}>
+              <div className={styles.weekGrid}>
                 {context.days.map((day, dayPosition) => (
-                  <section className="week-day" key={day.date}>
-                    <div className="week-day-header">
-                      <h2>{weekdays[dayPosition]}</h2>
-                      <time>{day.date.slice(5).replace('-', '/')}</time>
-                      <p>{day.title}</p>
+                  <section className={mergeClasses(styles.pane, styles.weekDay)} key={day.date}>
+                    <div className={styles.weekDayHeader}>
+                      <h2 className={styles.weekDayTitle}>{weekdays[dayPosition]}</h2>
+                      <time className={styles.weekDayDate}>{day.date.slice(5).replace('-', '/')}</time>
+                      <p className={styles.weekDayMeta}>{day.title}</p>
                     </div>
-                    <div className="lesson-list">
+                    <div className={styles.weekDayLessonList}>
                       {day.lessons?.length
-                        ? day.lessons.map(renderLesson)
-                        : <div className="adjust-empty">无课程</div>}
+                        ? day.lessons.map((lesson, position) => renderLesson(lesson, position, true))
+                        : <div className={styles.empty}>无课程</div>}
                     </div>
                   </section>
                 ))}
               </div>
             </div>
-            <section className="adjust-pane week-subjects">
-              <div className="pane-header">
-                <div>
-                  <h2>全部科目</h2>
-                  <p>可选择任意一天的一节课进行替换，或选择任意两节课互换。</p>
+            <section className={mergeClasses(styles.pane, styles.weekSubjects)}>
+              <div className={styles.paneHeader}>
+                <div className={styles.paneHeading}>
+                  <h2 className={styles.paneTitle}>全部科目</h2>
+                  <p className={styles.paneMeta}>可选择任意一天的一节课进行替换，或选择任意两节课互换。</p>
                 </div>
               </div>
-              {renderSubjects()}
+              {renderSubjects(styles.weekSubjectList)}
             </section>
           </div>
         )}
 
-        <div className={`adjust-status${notice ? ' error' : ''}`} role="status">
+        <div className={mergeClasses(styles.status, notice && styles.statusError)} role="status">
           {notice || status}
         </div>
-        <footer className="adjust-footer">
-          <div className="adjust-footer-leading">
+        <footer className={styles.footer}>
+          <div className={styles.footerLeading}>
             {view === 'day' ? (
               <Button disabled={submitting || !contextValid} onClick={() => switchView('week')}>高级</Button>
             ) : (
               <Button disabled={submitting} onClick={() => switchView('day')}>返回当日</Button>
             )}
-            <label className="always-change-option">
-              <Checkbox
-                checked={alwaysChange}
-                disabled={submitting || !contextValid}
-                onChange={(event, data) => setAlwaysChange(data.checked === true)}
-              />
-              <span>始终更改</span>
-            </label>
+            <Checkbox
+              label="始终更改"
+              checked={alwaysChange}
+              disabled={submitting || !contextValid}
+              onChange={(event, data) => setAlwaysChange(data.checked === true)}
+            />
           </div>
-          <div className="adjust-footer-actions">
+          <div className={styles.footerActions}>
             <Button disabled={submitting} onClick={closeWindow}>取消</Button>
             <Button
-              className="win-primary adjust-apply"
               appearance="primary"
               disabled={!canApply}
               onClick={applyChanges}

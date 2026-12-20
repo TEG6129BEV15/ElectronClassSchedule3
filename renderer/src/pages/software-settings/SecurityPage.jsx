@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Input, Switch } from '@fluentui/react-components';
+import { mergeClasses } from '@fluentui/react-components';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
+import { ChevronDownRegular, ChevronUpRegular } from '@fluentui/react-icons';
 import { ipcRenderer } from '../../common/electron.js';
+import { useStyles } from './styles.js';
+
+const { Badge, Button, Field, Input, Switch } = fluentComponents;
 
 // “安全设置”页：独立密码保护 + 逐模块保护开关。
 // 密码不写入 settings.js：主进程用「加盐 scrypt 哈希 + safeStorage（Windows 下为
@@ -8,6 +13,7 @@ import { ipcRenderer } from '../../common/electron.js';
 // 启用密码保护期间，密钥文件与全部程序文件（含 scheduleConfig.js）均无法被删除或改名；
 // 在本页关闭密码保护后，才可用普通方式删除密钥文件完成重置。
 export default function SecurityPage({ onStatus, settingsRef }) {
+  const styles = useStyles();
   const [status, setStatus] = useState(null);
   const [modules, setModules] = useState([]);
   const [moduleValues, setModuleValues] = useState({});
@@ -16,6 +22,8 @@ export default function SecurityPage({ onStatus, settingsRef }) {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // 页面顶部实现细节默认折叠；「密码保护」卡片按需求不保留任何解释性文字
+  const [showIntroDetail, setShowIntroDetail] = useState(false);
 
   const refresh = useCallback(() => {
     ipcRenderer.invoke('security-status')
@@ -87,56 +95,62 @@ export default function SecurityPage({ onStatus, settingsRef }) {
   const enabled = !!(status && status.enabled);
   return (
     <>
-      <div className="page-header">
-        <h1 className="page-title">安全设置</h1>
-        <p className="page-intro">
-          为课表加一把锁：启用后可以逐项选择需要密码的操作——打开“软件设置 / 课表配置编辑器 / 安全设置”，
-          以及托盘菜单中的退出、重启、上课隐藏、窗口置顶、课上计时、显示次日课程；
-          启用后任务管理器仍可正常打开和查看，但无法通过“结束任务”关闭本程序：
-          进程会拒绝结束，即使被管理员任务管理器结束，后台守护进程也会立即重新拉起课表
-          （托盘正常退出、关闭密码保护、关机注销时不会重启；不修改系统注册表）。
-          同时，程序安装目录与用户数据目录下的所有文件——包括课表配置 scheduleConfig.js
-          与本页使用的密钥文件——都将无法被删除、改名或整目录移除；
-          程序自身的配置保存、临时调课写入等正常功能不受影响，关闭密码保护后一切恢复原状。
+      <div className={styles.pageHeader}>
+        <h1 className={styles.pageTitle}>安全设置</h1>
+        <p className={styles.pageIntro}>
+          为程序页面、托盘操作与程序文件加锁。启用后需密码才能修改保护范围，关闭后全部恢复原状。
         </p>
-      </div>
-
-      <div className="panel">
-        <div className="theme-packs-toolbar">
-          <h3>密码保护</h3>
-          <span className={`security-badge${enabled ? ' on' : ''}`}>{enabled ? '已启用' : '未启用'}</span>
-        </div>
-        <p className="field-help">
-          密码不会写入 scheduleConfig.js / settings.js，也不会以明文保存：
-          主进程先做加盐哈希，再用系统级加密（Windows 的 DPAPI，绑定当前系统账户）
-          写入用户数据目录下的密钥文件。启用密码保护期间该文件无法被删除或改名，
-          请先在本页关闭密码保护，再删除该文件完成重置；
-          忘记密码时，可用管理员权限取得文件所有权后删除它。
-        </p>
-        {status && status.encryptionAvailable === false && (
-          <p className="field-help security-warning">当前系统不支持安全存储（safeStorage 不可用），无法启用密码保护。</p>
-        )}
-        {status && status.enabled && (
-          <p className="field-help">
-            进程保护：任务管理器无法“结束任务”关闭本程序，即使强行结束也会被后台守护进程自动重启；
-            文件保护：程序文件、课表配置 scheduleConfig.js 与密钥文件均无法被删除、改名或整目录移除，
-            但程序内保存配置、写入临时调课等操作不受影响；
-            任务管理器本身的启动与查看功能不受影响，关闭密码保护后全部恢复正常。
+        <Button
+          appearance="subtle"
+          size="small"
+          icon={showIntroDetail ? <ChevronUpRegular /> : <ChevronDownRegular />}
+          onClick={() => setShowIntroDetail((open) => !open)}
+        >
+          {showIntroDetail ? '收起详情' : '了解详情'}
+        </Button>
+        {showIntroDetail && (
+          <p className={styles.fieldHelp}>
+            受保护的操作：打开“软件设置 / 课表配置编辑器 / 安全设置”，以及托盘中的退出、重启、
+            上课隐藏、窗口置顶、课上计时、显示次日课程。启用期间任务管理器可正常打开，
+            但无法结束本进程；即使被管理员强行结束，后台守护进程也会重新拉起课表。
+            程序目录与用户数据目录下的文件（含课表配置与密钥文件）不可删除、改名或整目录移除，
+            程序内保存配置、临时调课不受影响。托盘正常退出、关闭密码保护和关机注销不会触发重启，
+            也不会修改系统注册表。
           </p>
         )}
       </div>
 
-      <div className="panel">
-        <div className="theme-packs-toolbar">
-          <h3>密码保护范围</h3>
-          <span className="field-help">{enabled ? '逐项开关，立即生效' : '启用密码保护后可逐项设置'}</span>
+      <div className={styles.panel}>
+        <div className={styles.listToolbar}>
+          <h3 className={styles.panelTitle}>密码保护</h3>
+          <Badge appearance="tint" color={enabled ? 'brand' : 'informative'}>
+            {enabled ? '已启用' : '未启用'}
+          </Badge>
+        </div>
+        {status && status.encryptionAvailable === false && (
+          <p className={mergeClasses(styles.fieldHelp, styles.securityWarning)}>当前系统不支持安全存储（safeStorage 不可用），无法启用密码保护。</p>
+        )}
+      </div>
+
+      <div className={styles.panel}>
+        <div className={styles.listToolbar}>
+          <h3 className={styles.panelTitle}>密码保护范围</h3>
+          <span className={styles.fieldHelp}>{enabled ? '逐项开关，立即生效' : '启用密码保护后可逐项设置'}</span>
         </div>
         {['page', 'tray'].map((group) => (
-          <div className="security-module-group" key={group}>
-            <div className="security-module-group-title">{group === 'page' ? '页面' : '托盘菜单控制项'}</div>
+          <div className={styles.securityGroup} key={group}>
+            <div className={styles.securityGroupTitle}>{group === 'page' ? '页面' : '托盘菜单控制项'}</div>
             {modules.filter((item) => item.group === group).map((item) => (
-              <div className="security-module-row" key={item.id}>
-                <span className="security-module-label">{item.label}</span>
+              <div
+                className={styles.securityRow}
+                key={item.id}
+                onClick={(event) => {
+                  // 整行可切换：点在开关本体上时交给 Switch 自己的 onChange，避免双触发
+                  if (!enabled || event.target.closest('.fui-Switch')) return;
+                  toggleModule(item.id, moduleValues[item.id] === false);
+                }}
+              >
+                <span className={styles.securityLabel}>{item.label}</span>
                 <Switch
                   checked={enabled && moduleValues[item.id] !== false}
                   disabled={!enabled}
@@ -149,45 +163,38 @@ export default function SecurityPage({ onStatus, settingsRef }) {
         ))}
       </div>
 
-      <div className="panel">
-        <h3>{enabled ? '修改 / 关闭密码' : '设置密码'}</h3>
+      <div className={styles.panel}>
+        <h3 className={styles.panelTitle}>{enabled ? '修改 / 关闭密码' : '设置密码'}</h3>
         {enabled && (
-          <div className="field">
-            <label htmlFor="secCurrent">当前密码</label>
+          <Field label="当前密码">
             <Input
-              id="secCurrent"
               type="password"
               autoComplete="off"
               value={currentPassword}
               onChange={(event) => { setError(''); setCurrentPassword(event.target.value); }}
             />
-          </div>
+          </Field>
         )}
-        <div className="field">
-          <label htmlFor="secNew">{enabled ? '新密码' : '密码'}</label>
+        <Field label={enabled ? '新密码' : '密码'}>
           <Input
-            id="secNew"
             type="password"
             autoComplete="off"
             placeholder="至少 4 位"
             value={newPassword}
             onChange={(event) => { setError(''); setNewPassword(event.target.value); }}
           />
-        </div>
-        <div className="field">
-          <label htmlFor="secConfirm">确认{enabled ? '新密码' : '密码'}</label>
+        </Field>
+        <Field label={`确认${enabled ? '新密码' : '密码'}`}>
           <Input
-            id="secConfirm"
             type="password"
             autoComplete="off"
             value={confirmPassword}
             onChange={(event) => { setError(''); setConfirmPassword(event.target.value); }}
           />
-        </div>
-        <div className="ce-modal-error" aria-live="polite">{error}</div>
-        <div className="row-actions">
+        </Field>
+        <div className={styles.errorText} aria-live="polite">{error}</div>
+        <div className={styles.rowActions}>
           <Button
-            className="win-primary"
             appearance="primary"
             disabled={busy || !status || status.encryptionAvailable === false}
             onClick={() => submit('set')}
@@ -196,7 +203,7 @@ export default function SecurityPage({ onStatus, settingsRef }) {
           </Button>
           {enabled && (
             <Button
-              className="danger-outline"
+              className={styles.dangerButton}
               disabled={busy}
               onClick={() => submit('remove')}
             >

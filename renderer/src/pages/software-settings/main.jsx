@@ -1,11 +1,38 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, Checkbox, Input, Select, Slider, Switch } from '@fluentui/react-components';
+import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
+import {
+  AddRegular,
+  AlertRegular,
+  ArrowLeftRegular,
+  ArrowResetRegular,
+  ArrowSyncRegular,
+  BookRegular,
+  ChevronRightRegular,
+  ColorRegular,
+  DeleteRegular,
+  DismissRegular,
+  EditRegular,
+  FlashRegular,
+  GridRegular,
+  InfoRegular,
+  LockClosedRegular,
+  NavigationRegular,
+  PaintBrushRegular,
+  PersonWalkingRegular,
+  PuzzlePieceRegular,
+  SettingsRegular,
+  WeatherSunnyRegular,
+} from '@fluentui/react-icons';
+import Select from '../../common/WinSelect.jsx';
+import DateField from '../../common/DateField.jsx';
 import { AppTheme, initialThemeFromQuery } from '../../common/theme.jsx';
 import { useThemePack } from '../../common/themePack.js';
 import TitleBar from '../../common/TitleBar.jsx';
+import PageFrame from '../../common/PageFrame.jsx';
 import { ipcRenderer } from '../../common/electron.js';
-import { Svg, ICONS } from '../../common/icons.jsx';
+import { useNavIndicator } from '../../common/navIndicator.js';
 import ComponentsPage, { createComponentId, flattenComponentRows, getConfiguredComponentRows } from './ComponentsPage.jsx';
 import ThemePacksPage from './ThemePacksPage.jsx';
 import PluginsPage from './PluginsPage.jsx';
@@ -14,24 +41,26 @@ import AutomationPage from './AutomationPage.jsx';
 import WeatherPage from './WeatherPage.jsx';
 import UpdatePage from './UpdatePage.jsx';
 import AboutPage from './AboutPage.jsx';
-import '../../common/tokens.css';
-import '../../common/chrome.css';
-import './software-settings.css';
+import { useStyles } from './styles.js';
+
+const {
+  Button, Checkbox, Field, Input, Nav, NavDivider, NavItem, Slider, Switch, Tab, TabList, Textarea,
+} = fluentComponents;
 
 const NAV_ITEMS = [
-  { page: 'basic', label: '基础设置', icon: ICONS.basicSettings },
-  { page: 'components', label: '组件设置', icon: ICONS.components },
-  { page: 'appearance', label: '外观', icon: ICONS.style },
-  { page: 'reminder', label: '提醒', icon: ICONS.reminder },
-  { page: 'weather', label: '天气', icon: ICONS.componentWeather },
-  { page: 'automation', label: '自动化', icon: ICONS.automation },
+  { page: 'basic', label: '基础设置', icon: <SettingsRegular /> },
+  { page: 'components', label: '组件设置', icon: <GridRegular /> },
+  { page: 'appearance', label: '外观', icon: <PaintBrushRegular /> },
+  { page: 'reminder', label: '提醒', icon: <AlertRegular /> },
+  { page: 'weather', label: '天气', icon: <WeatherSunnyRegular /> },
+  { page: 'automation', label: '自动化', icon: <FlashRegular /> },
   // 分割线：以上为常规设置，以下为安全与扩展
   { divider: true },
-  { page: 'security', label: '安全设置', icon: ICONS.lock },
-  { page: 'themes', label: '主题', icon: ICONS.palette },
-  { page: 'plugins', label: '插件', icon: ICONS.plugin },
-  { page: 'update', label: '软件更新', icon: ICONS.update },
-  { page: 'about', label: '关于', icon: ICONS.about },
+  { page: 'security', label: '安全设置', icon: <LockClosedRegular /> },
+  { page: 'themes', label: '主题', icon: <ColorRegular /> },
+  { page: 'plugins', label: '插件', icon: <PuzzlePieceRegular /> },
+  { page: 'update', label: '软件更新', icon: <ArrowSyncRegular /> },
+  { page: 'about', label: '关于', icon: <InfoRegular /> },
 ];
 
 // ==== 课程提醒（即将上课/上课/下课）卡片定义 ====
@@ -62,6 +91,33 @@ const CSS_VAR_SPECS = [
   { var: '--triangle-size', label: '三角尺寸', unit: 'px' },
   { var: '--sub-font-size', label: '副文字号', unit: 'px' },
 ];
+
+// 字体槽位：与 css/style.css 的语义字体变量一一对应。
+// 「正文」同时写入 --font-base 与 --font-bold：普通课程名用前者、当前/展开的课程名用后者，
+// 只改前者会出现“高亮那节还是旧字体”的割裂感。
+const FONT_SLOTS = [
+  { key: 'number', label: '强调数字', vars: ['--font-serif'], defaultFamily: 'Ali', defaultLabel: '阿里妈妈东方大楷' },
+  { key: 'body', label: '正文', vars: ['--font-base', '--font-bold'], defaultFamily: 'YouYuan', defaultLabel: '幼圆' },
+  { key: 'countdown', label: '倒计时', vars: ['--font-mono'], defaultFamily: 'JETB', defaultLabel: 'JetBrains Mono' },
+  { key: 'corner', label: '角标', vars: ['--font-corner'], defaultFamily: 'Sou', defaultLabel: '思源黑体' },
+];
+
+// 字体在设置里的存法是可直接用于 CSS 的带引号家族名（如 "Microsoft YaHei"）
+function fontCssValue(family) {
+  const text = String(family || '').trim();
+  return text ? `"${text.replace(/"/g, '')}"` : '';
+}
+
+function fontFamilyOf(cssValue) {
+  return String(cssValue || '').trim().replace(/^["']|["']$/g, '');
+}
+
+// 字体名属于数据而非设计样式：通过 CSS 变量交给 Griffel 类，
+// 让字体列表里的每一项用它自己的字体显示（无法为任意字体预生成静态类）。
+function fontPreviewStyle(family) {
+  const text = String(family || '').trim();
+  return text ? { '--font-preview-family': `"${text.replace(/"/g, '')}"` } : undefined;
+}
 
 const NUMBER_RE = /^-?\d+(\.\d+)?$/;
 
@@ -133,6 +189,12 @@ function previewCssStyle(drafts) {
     const value = draftToCssValue(spec, drafts[spec.var] ?? '');
     if (value !== null && value !== '') values[spec.var] = value;
   }
+  // 字体值本身就是可直接应用的 CSS 值（带引号的家族名），原样带上
+  for (const slot of FONT_SLOTS) {
+    slot.vars.forEach((key) => {
+      if (drafts[key]) values[key] = drafts[key];
+    });
+  }
   ipcRenderer.send('css-style-preview', values);
 }
 
@@ -194,6 +256,7 @@ const ROTATION_WEEK_COUNTS = [2, 3, 4];
 // 必须定义在组件外：滑动过程中每次 onChange 都触发父级重渲染，
 // 若在此处内联定义会被卸载重建，拖动会断掉。
 function CssVarField({ spec, value, onChange }) {
+  const styles = useStyles();
   const id = `cssVar-${spec.var}`;
   if (spec.kind === 'slider') {
     const draft = String(value ?? '').trim();
@@ -202,22 +265,23 @@ function CssVarField({ spec, value, onChange }) {
       ? Math.min(spec.max, Math.max(spec.min, num))
       : spec.min;
     return (
-      <div className="field slider-field">
-        <div className="slider-field-head">
-          <label htmlFor={id}>{spec.label}</label>
-          <span className="slider-value">{draft !== '' ? `${draft}${spec.unit}` : '默认'}</span>
+      <div className={styles.cssVarRow}>
+        <label className={styles.cssVarLabel} htmlFor={id}>{spec.label}</label>
+        <div className={styles.cssVarControl}>
+          <Slider
+            className={styles.cssVarSlider}
+            id={id}
+            min={spec.min}
+            max={spec.max}
+            step={spec.step}
+            value={sliderValue}
+            onChange={(event, data) => {
+              const v = spec.step < 1 ? Number(Number(data.value).toFixed(2)) : data.value;
+              onChange(spec, String(v));
+            }}
+          />
+          <span className={styles.cssVarValue}>{draft !== '' ? `${draft}${spec.unit}` : '默认'}</span>
         </div>
-        <Slider
-          id={id}
-          min={spec.min}
-          max={spec.max}
-          step={spec.step}
-          value={sliderValue}
-          onChange={(event, data) => {
-            const v = spec.step < 1 ? Number(Number(data.value).toFixed(2)) : data.value;
-            onChange(spec, String(v));
-          }}
-        />
       </div>
     );
   }
@@ -234,41 +298,41 @@ function CssVarField({ spec, value, onChange }) {
       return top === '' && right === '' ? '' : `${top} ${right}`;
     };
     return (
-      <div className="field pair-field">
-        <label>{spec.label}</label>
-        <div className="pair-inputs">
-          <div className="unit-field">
-            <Input
-              aria-label={`${spec.label}（上下）`}
-              placeholder="上下"
-              inputMode="decimal"
-              value={first}
-              onChange={(event) => onChange(spec, join(event.target.value.replace(/[^\d.-]/g, ''), second))}
-            />
-            <span className="unit-suffix">px</span>
-          </div>
-          <div className="unit-field">
-            <Input
-              aria-label={`${spec.label}（左右）`}
-              placeholder="左右"
-              inputMode="decimal"
-              value={second}
-              onChange={(event) => onChange(spec, join(first, event.target.value.replace(/[^\d.-]/g, '')))}
-            />
-            <span className="unit-suffix">px</span>
-          </div>
+      <div className={styles.cssVarRow}>
+        <span className={styles.cssVarLabel}>{spec.label}</span>
+        <div className={mergeClasses(styles.cssVarControl, styles.cssVarControlWide, styles.pairInputs)}>
+          <Input
+            className={styles.unitInput}
+            contentAfter={spec.unit || undefined}
+            aria-label={`${spec.label}（上下）`}
+            placeholder="上下"
+            inputMode="decimal"
+            value={first}
+            onChange={(event) => onChange(spec, join(event.target.value.replace(/[^\d.-]/g, ''), second))}
+          />
+          <Input
+            className={styles.unitInput}
+            contentAfter={spec.unit || undefined}
+            aria-label={`${spec.label}（左右）`}
+            placeholder="左右"
+            inputMode="decimal"
+            value={second}
+            onChange={(event) => onChange(spec, join(first, event.target.value.replace(/[^\d.-]/g, '')))}
+          />
         </div>
       </div>
     );
   }
   return (
-    <div className="field">
-      <label htmlFor={id}>{spec.label}</label>
-      <div className="unit-field">
+    <div className={styles.cssVarRow}>
+      <label className={styles.cssVarLabel} htmlFor={id}>{spec.label}</label>
+      <div className={styles.cssVarControl}>
         <Input
+          className={styles.unitInput}
           id={id}
           type="text"
           inputMode="decimal"
+          contentAfter={spec.unit || undefined}
           placeholder="如 8"
           value={value || ''}
           onChange={(event) => {
@@ -276,13 +340,13 @@ function CssVarField({ spec, value, onChange }) {
             onChange(spec, event.target.value.replace(/[^\d.\s-]/g, ''));
           }}
         />
-        {spec.unit === 'px' && <span className="unit-suffix">px</span>}
       </div>
     </div>
   );
 }
 
 function SoftwareSettingsApp({ onThemeModeChange }) {
+  const styles = useStyles();
   const configRef = useRef(null);
   const settingsRef = useRef(null);
 
@@ -298,6 +362,21 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
     }
   });
   const [status, setStatus] = useState('');
+  // 状态提示：短时 toast，2.2 秒后淡出、2.55 秒后卸载，不再常驻页脚
+  const [statusVisible, setStatusVisible] = useState(false);
+  useEffect(() => {
+    if (!status) {
+      setStatusVisible(false);
+      return undefined;
+    }
+    setStatusVisible(true);
+    const fade = setTimeout(() => setStatusVisible(false), 2200);
+    const clear = setTimeout(() => setStatus(''), 2550);
+    return () => {
+      clearTimeout(fade);
+      clearTimeout(clear);
+    };
+  }, [status]);
   const [rows, setRows] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [cssStyleObj, setCssStyleObj] = useState({});
@@ -313,6 +392,7 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
   const [reminderAdvancedTab, setReminderAdvancedTab] = useState('sound');
   const [activeTheme, setActiveTheme] = useState('');
   const [pluginList, setPluginList] = useState([]);
+  const [fontList, setFontList] = useState({ bundled: [], system: [] });
   const [automationRules, setAutomationRules] = useState([]);
   const [timeOffsetText, setTimeOffsetText] = useState('0');
   // 学期与轮换（存 settings.js，供主界面课表内轮换/多课表轮换推算轮换周数）
@@ -332,6 +412,13 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
   const persistTimersRef = useRef(new Map());
   // 左侧导航折叠状态持久化（file:// 下 localStorage 与主界面共享，使用独立键名）
   const [navCollapsed, setNavCollapsed] = useState(() => localStorage.getItem('softwareSettingsNavCollapsed') === '1');
+  // Win11 选中指示条：共享元素，切换时伸长→移动→缩短
+  const { navRef, indicatorRef, setItemRef } = useNavIndicator(activePage, navCollapsed);
+  // 切页时回到内容顶部：上一个页面较高时浏览器会保留滚动位置，新页面会“凭空”停在中间
+  const scrollRef = useRef(null);
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [activePage]);
   const toggleNav = useCallback(() => {
     setNavCollapsed((prev) => {
       const next = !prev;
@@ -379,6 +466,13 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
         const draft = cssValueToDraft(spec, settingsData?.css_style?.[spec.var]);
         if (draft !== '') drafts[spec.var] = draft;
       });
+      // 字体是现成的 CSS 值，直接放进同一份草稿里
+      FONT_SLOTS.forEach((slot) => {
+        slot.vars.forEach((key) => {
+          const value = settingsData?.css_style?.[key];
+          if (value) drafts[key] = value;
+        });
+      });
       setCssStyleObj(drafts);
       setReminderClass(settingsData?.reminder_class || {});
       setReminderCustom(Array.isArray(settingsData?.reminder_custom) ? settingsData.reminder_custom : []);
@@ -417,6 +511,33 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
         highPriority: data.highPriority === true,
       });
     }).catch(() => { /* 读取失败时保持默认展示 */ });
+  }, []);
+
+  // 字体列表：软件 font 文件夹 + 系统已安装字体（主进程扫描并缓存，首次略慢）
+  useEffect(() => {
+    let cancelled = false;
+    ipcRenderer.invoke('list-fonts').then((data) => {
+      if (cancelled) return;
+      const bundled = Array.isArray(data?.bundled) ? data.bundled : [];
+      setFontList({
+        bundled,
+        system: Array.isArray(data?.system) ? data.system : [],
+      });
+      // 字体下拉要用字体本身来预览字体名，设置窗口也得注册 font 文件夹里的字体。
+      // 设置页在 dist/ 下，相对路径上一级的 font 就是软件的字体目录。
+      const rules = bundled
+        .filter((font) => font && font.file && font.family)
+        .map((font) => `@font-face{font-family:"${String(font.family).replace(/"/g, '')}";src:url("../font/${encodeURIComponent(font.file)}");font-display:swap;}`);
+      if (!rules.length) return;
+      let style = document.getElementById('settingsFontFaces');
+      if (!style) {
+        style = document.createElement('style');
+        style.id = 'settingsFontFaces';
+        document.head.appendChild(style);
+      }
+      style.textContent = rules.join('\n');
+    }).catch(() => { /* 扫描失败时只显示默认项 */ });
+    return () => { cancelled = true; };
   }, []);
 
   // 系统强调色：提醒"遮罩颜色"未自定义时的默认色展示（实际取色在触发时进行）
@@ -625,6 +746,12 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
         }
         if (value !== '') nextCssStyle[spec.var] = value;
       }
+      // 字体值原样落盘（已带引号，可直接被主窗口 setProperty 应用）
+      FONT_SLOTS.forEach((slot) => {
+        slot.vars.forEach((key) => {
+          if (cssStyleObj[key]) nextCssStyle[key] = cssStyleObj[key];
+        });
+      });
       persistSettings((nextSettings) => {
         nextSettings.css_style = nextCssStyle;
       }, '外观设置已自动保存并生效', { skipReload: true });
@@ -639,6 +766,26 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
     else next[spec.var] = draft;
     setCssStyleObj(next);
     previewCssStyle(next);
+  };
+
+  // 字体切换：一个槽位可能对应多个 CSS 变量（正文同时改 base/bold）
+  const changeFont = (slot, family) => {
+    const next = { ...cssStyleObj };
+    const value = fontCssValue(family);
+    slot.vars.forEach((key) => {
+      if (value) next[key] = value;
+      else delete next[key];
+    });
+    setCssStyleObj(next);
+    previewCssStyle(next);
+  };
+
+  // 字体槽位当前值（空 = 默认，用主题/CSS 里的内置字体）
+  const currentFontOf = (slot) => fontFamilyOf(cssStyleObj[slot.vars[0]]);
+  // “默认（xxx）”里的内置字体名，取 font 文件夹扫描到的名字
+  const defaultFontLabel = (slot) => {
+    const bundled = fontList.bundled.find((font) => font.family === slot.defaultFamily);
+    return bundled ? bundled.label : slot.defaultLabel;
   };
 
   // 提醒设置（总开关/上下课/自定义/天气/高级）统一防抖落盘。
@@ -707,138 +854,149 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
     setTimeout(refreshPlugins, 600);
   };
 
+  // 左侧导航：Fluent Nav 负责选中项、指示条与键盘导航
+  const handleNavSelect = (_event, data) => {
+    if (typeof data?.value === 'string') openPage(data.value);
+  };
+
   return (
     <>
       <TitleBar title="软件设置" />
-      <div className={`app ss-app app-shell${navCollapsed ? ' nav-collapsed' : ''}`}>
-        <aside className="nav-sidebar">
-          <div className="nav-rail-top">
-            <button
-              type="button"
-              className="nav-toggle"
+      <div className={styles.shell}>
+        <aside className={mergeClasses(styles.sidebar, navCollapsed && styles.sidebarCollapsed)}>
+          <div className={styles.railTop}>
+            <Button
+              appearance="subtle"
+              icon={<NavigationRegular />}
               title={navCollapsed ? '展开菜单' : '折叠菜单'}
               aria-label={navCollapsed ? '展开菜单' : '折叠菜单'}
               onClick={toggleNav}
-            >
-              <Svg size={18} viewBox="0 0 20 20" html={ICONS.menu} strokeWidth={1.6} />
-            </button>
-            <span className="nav-rail-brand">软件设置</span>
+            />
           </div>
-          <nav className="nav-list">
-            {NAV_ITEMS.map((item) => (
-              item.divider ? (
-                <hr key="nav-divider" className="nav-divider" />
-              ) : (
-                <button
-                  type="button"
-                  key={item.page}
-                  className={`nav-item${activePage === item.page ? ' active' : ''}`}
-                  title={item.label}
-                  onClick={() => openPage(item.page)}
-                >
-                  <Svg size={24} viewBox="0 0 24 24" html={item.icon} />
-                  <span className="nav-label">{item.label}</span>
-                </button>
-              )
-            ))}
-          </nav>
+          <Nav
+            ref={navRef}
+            className={styles.navScroll}
+            selectedValue={activePage}
+            onNavItemSelect={handleNavSelect}
+            density="small"
+          >
+            <span ref={indicatorRef} className={styles.navIndicator} aria-hidden="true" />
+            {NAV_ITEMS.map((item) => (item.divider ? <NavDivider key="nav-divider" /> : (
+              <NavItem
+                key={item.page}
+                ref={setItemRef(item.page)}
+                value={item.page}
+                icon={item.icon}
+                title={item.label}
+                className={mergeClasses(styles.navItem, navCollapsed && styles.navItemCollapsed)}
+              >
+                {navCollapsed ? undefined : item.label}
+              </NavItem>
+            )))}
+          </Nav>
         </aside>
 
-        <div className="shell-body">
-          <div className="shell-scroll">
-            <main className="main-content">
-            <section className={`ss-page${activePage === 'basic' ? ' active' : ''}`}>
-              <div className="page-header">
-                <h1 className="page-title">基础设置</h1>
-                <p className="page-intro">调整课表窗口的显示方式和倒计时。</p>
+        <div className={styles.main}>
+          <div className={styles.scroll} ref={scrollRef}>
+            <PageFrame active={activePage === 'basic'}>
+              <div className={styles.pageHeader}>
+                <h1 className={styles.pageTitle}>基础设置</h1>
+                <p className={styles.pageIntro}>调整课表窗口的显示方式和倒计时。</p>
               </div>
-              <div className="panel">
-                <h3>启动</h3>
-                <div className="settings-grid">
-                  <div className="field">
+              <div className={styles.panel}>
+                <h3 className={styles.panelTitle}>启动</h3>
+                <div className={styles.settingsGrid}>
+                  <div className={styles.field}>
                     <Switch
                       checked={launchSettings.autoLaunch}
                       onChange={(_event, data) => changeLaunchSetting('autoLaunch', data.checked === true)}
                       label="开机启动"
                     />
-                    <p className="field-help">登录后自动启动课表条。</p>
                   </div>
-                  <div className="field">
+                  <div className={styles.field}>
                     <Switch
                       checked={launchSettings.highPriority}
                       disabled={!launchSettings.autoLaunch}
                       onChange={(_event, data) => changeLaunchSetting('highPriority', data.checked === true)}
                       label="高优先级启动"
                     />
-                    <p className="field-help">
+                    <p className={styles.fieldHelp}>
                       {launchSettings.autoLaunch
-                        ? '进入桌面（资源管理器加载完成）之前就启动课表，进入桌面后立即可见；以最高权限运行。'
+                        ? '登录时提前启动，进入桌面立即可见。'
                         : '需先开启“开机启动”后才能设置。'}
                     </p>
                   </div>
                 </div>
-                {launchHint && <p className="field-help">{launchHint}</p>}
+                {launchHint && <p className={styles.fieldHelp}>{launchHint}</p>}
               </div>
-              <div className="panel">
-                <h3>时间偏移</h3>
-                <div className="time-offset-field">
-                  <div className="field">
-                    <label htmlFor="timeOffsetInput">偏移秒数</label>
+              <div className={styles.panel}>
+                <h3 className={styles.panelTitle}>时间偏移</h3>
+                <div className={styles.timeOffsetField}>
+                  <Field
+                    label="偏移秒数"
+                    hint="设置课表计时与系统时间的偏移秒数，正数加快、负数减慢；输入后点击其他地方或按回车即生效，重启仍然保留。"
+                  >
                     <Input
-                      id="timeOffsetInput"
+                      className={styles.timeOffsetInput}
                       type="number"
-                      step="1"
+                      input={{ step: 1 }}
                       value={timeOffsetText}
                       onChange={(event) => setTimeOffsetText(event.target.value)}
                       onKeyDown={(event) => { if (event.key === 'Enter') applyTimeOffset(); }}
                       onBlur={applyTimeOffset}
                     />
-                    <p className="field-help">设置课表计时与系统时间的偏移秒数，正数加快、负数减慢；输入后点击其他地方或按回车即生效，重启仍然保留。</p>
-                  </div>
+                  </Field>
                 </div>
               </div>
 
-              <div className="panel">
-                <h3>学期与轮换</h3>
-                <div className="settings-grid">
-                  <div className="field">
-                    <label htmlFor="semesterStartDateInput">开学日期</label>
-                    <Input
-                      id="semesterStartDateInput"
-                      type="date"
+              <div className={styles.panel}>
+                <h3 className={styles.panelTitle}>学期与轮换</h3>
+                <div className={styles.settingsGrid}>
+                  <Field
+                    label="开学日期"
+                    hint="开学当天记为第 1 周，每周一自动推进；课表内轮换与多课表轮换的周数均按此推算。"
+                  >
+                    <DateField
                       value={semesterStartDate}
-                      onChange={(event) => changeSemesterStartDate(event.target.value)}
+                      onChange={(next) => changeSemesterStartDate(next)}
                     />
-                    <p className="field-help">开学当天记为第 1 周，每周一自动推进；课表内轮换与多课表轮换的周数均按此推算。</p>
-                  </div>
-                  <div className="field">
-                    <label htmlFor="rotationOffsetInput">轮换偏移</label>
-                    {ROTATION_WEEK_COUNTS.map((weeks) => (
-                      <div key={weeks} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                        <span style={{ flex: '0 0 64px', fontSize: 12.5, color: 'var(--muted)' }}>
-                          {weeks === 2 ? '二周轮换' : weeks === 3 ? '三周轮换' : '四周轮换'}
-                        </span>
-                        <Select
-                          id={`rotationOffset${weeks}`}
-                          value={String(currentEffectiveWeek(weeks, rotationOffsets))}
-                          onChange={(event) => changeRotationOffset(weeks, Number(event.target.value))}
-                        >
-                          {Array.from({ length: weeks }, (_, index) => (
-                            <option key={index} value={index}>第 {index + 1} 周</option>
-                          ))}
-                        </Select>
-                      </div>
-                    ))}
-                    <p className="field-help">分别校准二/三/四周轮换：显示本周实际按第几周轮换，若不符选择本周周次即可，双周/三周/四周互不影响，对所有课表内轮换和多课表轮换生效。</p>
-                  </div>
+                  </Field>
+                  <Field
+                    label="轮换偏移"
+                    hint="分别校准二/三/四周轮换：显示本周实际按第几周轮换，若不符选择本周周次即可，双周/三周/四周互不影响，对所有课表内轮换和多课表轮换生效。"
+                  >
+                    <div className={styles.field}>
+                      {ROTATION_WEEK_COUNTS.map((weeks) => (
+                        <div key={weeks} className={styles.rotationRow}>
+                          <span className={styles.rotationLabel}>
+                            {weeks === 2 ? '二周轮换' : weeks === 3 ? '三周轮换' : '四周轮换'}
+                          </span>
+                          <div className={styles.rotationSelect}>
+                            <Select
+                              id={`rotationOffset${weeks}`}
+                              value={String(currentEffectiveWeek(weeks, rotationOffsets))}
+                              onChange={(event) => changeRotationOffset(weeks, Number(event.target.value))}
+                            >
+                              {Array.from({ length: weeks }, (_, index) => (
+                                <option key={index} value={index}>第 {index + 1} 周</option>
+                              ))}
+                            </Select>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </Field>
                 </div>
               </div>
 
-              <div className="panel">
-                <h3>窗口位置</h3>
-                <div className="field">
-                  <label htmlFor="positionModeSelect">排列方式</label>
+              <div className={styles.panel}>
+                <h3 className={styles.panelTitle}>窗口位置</h3>
+                <Field
+                  label="排列方式"
+                  hint="控制课表条在屏幕上的排列位置：顶部居中、顶部靠右（每行右对齐），或右侧竖排（各行从右到左、行内组件自上而下），选择后立即生效并自动保存。"
+                >
                   <Select
+                    className={styles.controlWidth}
                     id="positionModeSelect"
                     value={positionMode}
                     onChange={(event) => changePositionMode(event.target.value)}
@@ -847,11 +1005,15 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                     <option value="top-right">顶部靠右</option>
                     <option value="right">右侧竖排</option>
                   </Select>
-                  <p className="field-help">控制课表条在屏幕上的排列位置：顶部居中、顶部靠右（每行右对齐），或右侧竖排（各行从右到左、行内组件自上而下），选择后立即生效并自动保存。</p>
-                </div>
-                <div className="field">
-                  <label htmlFor="countdownStyleSelect">倒计时样式</label>
+                </Field>
+                <Field
+                  label="倒计时样式"
+                  hint={positionMode === 'right'
+                    ? '右侧竖排模式下固定使用内嵌倒计时，无法单独设置。'
+                    : '“下方弹出悬浮”在课表下方弹出倒计时框；“内嵌”在当前课程/课间格内展开倒计时。课表行下方还有其它组件时始终内嵌，避免遮挡。'}
+                >
                   <Select
+                    className={styles.controlWidth}
                     id="countdownStyleSelect"
                     value={countdownStyle}
                     disabled={positionMode === 'right'}
@@ -860,48 +1022,25 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                     <option value="floating">下方弹出悬浮倒计时</option>
                     <option value="inline">内嵌倒计时（课程格内展开）</option>
                   </Select>
-                  <p className="field-help">
-                    {positionMode === 'right'
-                      ? '右侧竖排模式下固定使用内嵌倒计时，无法单独设置。'
-                      : '“下方弹出悬浮”在课表下方弹出倒计时框；“内嵌”在当前课程/课间格内展开倒计时。课表行下方还有其它组件时始终内嵌，避免遮挡。'}
-                  </p>
-                </div>
+                </Field>
               </div>
 
-              <div className="panel">
-                <h3>深浅色</h3>
-                <div className="field">
-                  <label htmlFor="themeModeSelect">主题模式</label>
-                  <Select
-                    id="themeModeSelect"
-                    value={themeMode}
-                    onChange={(event) => changeThemeMode(event.target.value)}
-                  >
-                    <option value="auto">跟随系统</option>
-                    <option value="dark">深色</option>
-                    <option value="light">浅色</option>
-                  </Select>
-                  <p className="field-help">控制主界面课表条和所有设置窗口的深浅色，选择后立即生效并自动保存。</p>
+              <div className={styles.panel}>
+                <h3 className={styles.panelTitle}>快捷方式</h3>
+                <div className={styles.field}>
+                  <div>
+                    <Button onClick={() => ipcRenderer.invoke('create-desktop-shortcut')}>
+                      创建桌面快捷方式
+                    </Button>
+                  </div>
                 </div>
               </div>
+            </PageFrame>
 
-              <div className="panel">
-                <h3>快捷方式</h3>
-                <div className="field">
-                  <Button
-                    onClick={() => ipcRenderer.invoke('create-desktop-shortcut')}
-                  >
-                    创建桌面快捷方式
-                  </Button>
-                  <p className="field-help">在桌面创建 eSchedule 的快捷方式，方便快速启动。</p>
-                </div>
-              </div>
-            </section>
-
-            <section className={`ss-page${activePage === 'components' ? ' active' : ''}`}>
-              <div className="page-header">
-                <h1 className="page-title">组件设置</h1>
-                <p className="page-intro">管理组件的显示位置、顺序和专属选项。课表组件包含每节课的倒计时。</p>
+            <PageFrame active={activePage === 'components'}>
+              <div className={styles.pageHeader}>
+                <h1 className={styles.pageTitle}>组件设置</h1>
+                <p className={styles.pageIntro}>管理组件的显示位置、顺序和专属选项。课表组件包含每节课的倒计时。</p>
               </div>
               <ComponentsPage
                 rows={rows}
@@ -914,16 +1053,31 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                   .filter((plugin) => plugin.enabled)
                   .flatMap((plugin) => plugin.components || [])}
               />
-            </section>
+            </PageFrame>
 
-            <section className={`ss-page${activePage === 'appearance' ? ' active' : ''}`}>
-              <div className="page-header">
-                <h1 className="page-title">外观</h1>
-                <p className="page-intro">调整主界面样式参数：滑动条拖动时主界面实时平滑变化，所有修改自动保存、立即生效。</p>
+            <PageFrame active={activePage === 'appearance'}>
+              <div className={styles.pageHeader}>
+                <h1 className={styles.pageTitle}>外观</h1>
+                <p className={styles.pageIntro}>调整主界面样式参数。</p>
               </div>
-              <div className="panel">
-                <h3>样式参数</h3>
-                <div className="settings-grid single">
+              <div className={styles.panel}>
+                <h3 className={styles.panelTitle}>深浅色</h3>
+                <Field label="主题模式">
+                  <Select
+                    className={styles.controlWidth}
+                    id="themeModeSelect"
+                    value={themeMode}
+                    onChange={(event) => changeThemeMode(event.target.value)}
+                  >
+                    <option value="auto">跟随系统</option>
+                    <option value="dark">深色</option>
+                    <option value="light">浅色</option>
+                  </Select>
+                </Field>
+              </div>
+              <div className={styles.panel}>
+                <h3 className={styles.panelTitle}>样式参数</h3>
+                <div className={styles.cssVarList}>
                   {CSS_VAR_SPECS.map((spec) => (
                     <CssVarField
                       key={spec.var}
@@ -933,45 +1087,91 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                     />
                   ))}
                 </div>
-                <p className="field-help">内边距分“上下”“左右”两个数值填写；各项留空则恢复默认值。</p>
+                <p className={styles.fieldHelp}>留空恢复默认。</p>
               </div>
-            </section>
+              <div className={styles.panel}>
+                <h3 className={styles.panelTitle}>字体</h3>
+                <div className={styles.cssVarList}>
+                  {FONT_SLOTS.map((slot) => (
+                    <div className={styles.cssVarRow} key={slot.key}>
+                      <label className={styles.cssVarLabel} htmlFor={`font-select-${slot.key}`}>{slot.label}</label>
+                      <div className={mergeClasses(styles.cssVarControl, styles.cssVarControlWide)}>
+                        <Select
+                          id={`font-select-${slot.key}`}
+                          value={currentFontOf(slot)}
+                          onChange={(event) => changeFont(slot, event.target.value)}
+                        >
+                          <option value="">
+                            <span className={styles.fontOption} style={fontPreviewStyle(slot.defaultFamily)}>
+                              默认（{defaultFontLabel(slot)}）
+                            </span>
+                          </option>
+                          {fontList.bundled.length > 0 && (
+                            <optgroup label="软件 font 文件夹">
+                              {fontList.bundled.map((font) => (
+                                <option key={font.file} value={font.family}>
+                                  <span className={styles.fontOption} style={fontPreviewStyle(font.family)}>
+                                    {font.label}（内置）
+                                  </span>
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {fontList.system.length > 0 && (
+                            <optgroup label={`系统已安装字体（${fontList.system.length}）`}>
+                              {fontList.system.map((font) => (
+                                <option key={font.family} value={font.family}>
+                                  <span className={styles.fontOption} style={fontPreviewStyle(font.family)}>
+                                    {font.label}
+                                  </span>
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </Select>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className={styles.fieldHelp}>按槽位替换主界面文字字体，默认使用软件 font 文件夹中的字体。</p>
+              </div>
+            </PageFrame>
 
-            <section className={`ss-page${activePage === 'themes' ? ' active' : ''}`}>
+            <PageFrame active={activePage === 'themes'}>
               <ThemePacksPage
                 activeTheme={activeTheme}
                 onSelectTheme={selectTheme}
               />
-            </section>
+            </PageFrame>
 
-            <section className={`ss-page${activePage === 'plugins' ? ' active' : ''}`}>
+            <PageFrame active={activePage === 'plugins'}>
               <PluginsPage
                 pluginList={pluginList}
                 onTogglePlugin={togglePlugin}
                 onStatus={setStatus}
               />
-            </section>
+            </PageFrame>
 
-            <section className={`ss-page${activePage === 'security' ? ' active' : ''}`}>
+            <PageFrame active={activePage === 'security'}>
               <SecurityPage onStatus={setStatus} settingsRef={settingsRef} />
-            </section>
+            </PageFrame>
 
-            <section className={`ss-page${activePage === 'weather' ? ' active' : ''}`}>
+            <PageFrame active={activePage === 'weather'}>
               <WeatherPage onStatus={setStatus} />
-            </section>
+            </PageFrame>
 
-            <section className={`ss-page${activePage === 'reminder' ? ' active' : ''}`}>
-              <div className="page-header">
-                <h1 className="page-title">提醒</h1>
-                <p className="page-intro">在主界面课表条上触发提醒遮罩；每个提醒提供方都可以单独启停，点击卡片进入详情配置。</p>
+            <PageFrame active={activePage === 'reminder'}>
+              <div className={styles.pageHeader}>
+                <h1 className={styles.pageTitle}>提醒</h1>
+                <p className={styles.pageIntro}>在主界面课表条上触发提醒遮罩；每个提醒提供方都可以单独启停，点击卡片进入详情配置。</p>
               </div>
 
               {/* 总开关：关闭后所有提醒提供方一律不触发 */}
-              <div className={`panel reminder-master${reminderEnabled ? '' : ' is-off'}`}>
-                <div className="reminder-master-row">
+              <div className={mergeClasses(styles.panel, !reminderEnabled && styles.reminderMasterOff)}>
+                <div className={styles.reminderMasterRow}>
                   <div>
-                    <h3>启用提醒</h3>
-                    <p className="field-help">启用提醒后，将会在对应事件发生时发出提醒；关闭后所有提醒提供方一律不触发，高级设置也不生效。</p>
+                    <h3 className={styles.panelTitle}>启用提醒</h3>
+                    <p className={styles.fieldHelp}>启用提醒后，将会在对应事件发生时发出提醒；关闭后所有提醒提供方一律不触发，高级设置也不生效。</p>
                   </div>
                   <Switch
                     checked={reminderEnabled}
@@ -984,37 +1184,35 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
               </div>
 
               {/* 提醒提供方 / 高级设置 */}
-              <div className={`panel${reminderEnabled ? '' : ' panel-disabled'}`}>
-                <div className="sub-tabs" role="tablist">
-                  {[
-                    { key: 'providers', label: '提醒提供方' },
-                    { key: 'advanced', label: '高级设置' },
-                  ].map((tab) => (
-                    <button
-                      type="button"
-                      key={tab.key}
-                      role="tab"
-                      aria-selected={reminderSectionTab === tab.key}
-                      className={`sub-tab${reminderSectionTab === tab.key ? ' active' : ''}`}
-                      onClick={() => { setReminderSectionTab(tab.key); setOpenProvider(null); }}
-                    >{tab.label}</button>
-                  ))}
-                </div>
+              <div className={mergeClasses(styles.panel, !reminderEnabled && styles.panelDisabled)}>
+                <TabList
+                  className={styles.subTabs}
+                  selectedValue={reminderSectionTab}
+                  onTabSelect={(_event, data) => {
+                    setReminderSectionTab(data.value);
+                    setOpenProvider(null);
+                  }}
+                >
+                  <Tab value="providers">提醒提供方</Tab>
+                  <Tab value="advanced">高级设置</Tab>
+                </TabList>
 
                 {reminderSectionTab === 'providers' && !openProvider && (
-                  <div className="reminder-provider-list">
+                  <div className={styles.reminderProviderList}>
                     <div
-                      className="reminder-provider-row"
+                      className={styles.reminderProviderRow}
                       role="button"
                       tabIndex={0}
                       title="点击进入配置"
                       onClick={() => setOpenProvider('class')}
                       onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setOpenProvider('class'); } }}
                     >
-                      <span className="reminder-provider-icon" aria-hidden="true">🎓</span>
-                      <div className="reminder-provider-text">
-                        <strong>上下课提醒</strong>
-                        <span>在准备上课、上课和下课时发出提醒，并预告下一节课。</span>
+                      <span className={styles.reminderProviderIcon} aria-hidden="true">
+                        <BookRegular />
+                      </span>
+                      <div className={styles.reminderProviderText}>
+                        <strong className={styles.reminderProviderName}>上下课提醒</strong>
+                        <span className={styles.reminderProviderDesc}>在准备上课、上课和下课时发出提醒，并预告下一节课。</span>
                       </div>
                       <Switch
                         checked={!!(reminderClass.upcoming_enabled || reminderClass.start_enabled || reminderClass.end_enabled)}
@@ -1026,21 +1224,23 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                           persistReminder(next);
                         }}
                       />
-                      <span className="plugin-enter" aria-hidden="true">›</span>
+                      <ChevronRightRegular aria-hidden="true" />
                     </div>
 
                     <div
-                      className="reminder-provider-row"
+                      className={styles.reminderProviderRow}
                       role="button"
                       tabIndex={0}
                       title="点击进入配置"
                       onClick={() => setOpenProvider('dismissal')}
                       onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setOpenProvider('dismissal'); } }}
                     >
-                      <span className="reminder-provider-icon" aria-hidden="true">🚸</span>
-                      <div className="reminder-provider-text">
-                        <strong>放学提醒</strong>
-                        <span>在当天最后一节课结束后发出提醒，可自定义提醒文字与持续时间。</span>
+                      <span className={styles.reminderProviderIcon} aria-hidden="true">
+                        <PersonWalkingRegular />
+                      </span>
+                      <div className={styles.reminderProviderText}>
+                        <strong className={styles.reminderProviderName}>放学提醒</strong>
+                        <span className={styles.reminderProviderDesc}>在当天最后一节课结束后发出提醒，可自定义提醒文字与持续时间。</span>
                       </div>
                       <Switch
                         checked={reminderDismissal.enabled === true}
@@ -1052,21 +1252,23 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                           persistReminder(undefined, undefined, { dismissal: next });
                         }}
                       />
-                      <span className="plugin-enter" aria-hidden="true">›</span>
+                      <ChevronRightRegular aria-hidden="true" />
                     </div>
 
                     <div
-                      className="reminder-provider-row"
+                      className={styles.reminderProviderRow}
                       role="button"
                       tabIndex={0}
                       title="点击进入配置"
                       onClick={() => setOpenProvider('weather')}
                       onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setOpenProvider('weather'); } }}
                     >
-                      <span className="reminder-provider-icon" aria-hidden="true">⛅</span>
-                      <div className="reminder-provider-text">
-                        <strong>天气预警</strong>
-                        <span>按设定时间播报当天天气，并在出现极端天气时预警；城市在【天气】页面设置。</span>
+                      <span className={styles.reminderProviderIcon} aria-hidden="true">
+                        <WeatherSunnyRegular />
+                      </span>
+                      <div className={styles.reminderProviderText}>
+                        <strong className={styles.reminderProviderName}>天气预警</strong>
+                        <span className={styles.reminderProviderDesc}>按设定时间播报当天天气，并在出现极端天气时预警；城市在【天气】页面设置。</span>
                       </div>
                       <Switch
                         checked={reminderWeather.enabled === true}
@@ -1078,117 +1280,122 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                           persistReminder(undefined, undefined, { weather: next });
                         }}
                       />
-                      <span className="plugin-enter" aria-hidden="true">›</span>
+                      <ChevronRightRegular aria-hidden="true" />
                     </div>
 
                     <div
-                      className="reminder-provider-row"
+                      className={styles.reminderProviderRow}
                       role="button"
                       tabIndex={0}
                       title="点击进入配置"
                       onClick={() => setOpenProvider('custom')}
                       onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setOpenProvider('custom'); } }}
                     >
-                      <span className="reminder-provider-icon" aria-hidden="true">✏️</span>
-                      <div className="reminder-provider-text">
-                        <strong>自定义文本提醒</strong>
-                        <span>在指定时间显示自定义文字的提醒，可设置颜色与持续时间。</span>
+                      <span className={styles.reminderProviderIcon} aria-hidden="true">
+                        <EditRegular />
+                      </span>
+                      <div className={styles.reminderProviderText}>
+                        <strong className={styles.reminderProviderName}>自定义文本提醒</strong>
+                        <span className={styles.reminderProviderDesc}>在指定时间显示自定义文字的提醒，可设置颜色与持续时间。</span>
                       </div>
-                      <span className="reminder-provider-meta">{reminderCustom.length} 条</span>
-                      <span className="plugin-enter" aria-hidden="true">›</span>
+                      <span className={styles.reminderProviderMeta}>{reminderCustom.length} 条</span>
+                      <ChevronRightRegular aria-hidden="true" />
                     </div>
                   </div>
                 )}
 
                 {reminderSectionTab === 'providers' && openProvider && (
-                  <div className="plugin-detail-bar">
+                  <div className={styles.pluginDetailBar}>
                     <Button
-                      className="win-small"
-                      icon={<Svg size={16} viewBox="0 0 24 24" html={ICONS.back} strokeWidth={1.7} />}
+                      appearance="subtle"
+                      size="small"
+                      icon={<ArrowLeftRegular />}
                       onClick={() => setOpenProvider(null)}
-                    >返回提醒提供方</Button>
+                    >
+                      返回提醒提供方
+                    </Button>
                   </div>
                 )}
 
-                <div className={`sub-page${openProvider === 'class' ? ' active' : ''}`}>
-                  <p className="field-help">在即将上课、上课、下课时自动触发遮罩提醒，绿色=上课/即将上课，黄色=下课。遮罩文字显示在强提醒遮罩上；提醒文字显示在次级提醒中，启用语音时朗读提醒文字。</p>
-                  {CLASS_REMINDER_DEFS.map((def) => {
-                    const enabledKey = `${def.key}_enabled`;
-                    const voiceKey = `${def.key}_voice`;
-                    const textKey = `${def.key}_text`;
-                    const maskKey = `${def.key}_mask_text`;
-                    const enabled = reminderClass[enabledKey] || false;
-                    const update = (patch) => {
-                      const next = { ...reminderClass, ...patch };
-                      setReminderClass(next);
-                      persistReminder(next);
-                    };
-                    return (
-                      <div className="reminder-item-card" key={def.key}>
-                        <div className="reminder-item-head">
-                          <div className="reminder-item-heading">
-                            <div className="reminder-item-title">{def.title}</div>
-                            <p className="field-help">{def.desc}</p>
+                {openProvider === 'class' && (
+                  <PageFrame active>
+                    <p
+                      className={styles.fieldHelp}
+                      title="绿色=上课/即将上课，黄色=下课；遮罩文字显示在整窗遮罩上，提醒文字显示在次级提醒中，启用语音时朗读提醒文字。"
+                    >
+                      临近上课、上课、下课时显示整窗遮罩提醒。
+                    </p>
+                    {CLASS_REMINDER_DEFS.map((def) => {
+                      const enabledKey = `${def.key}_enabled`;
+                      const voiceKey = `${def.key}_voice`;
+                      const textKey = `${def.key}_text`;
+                      const maskKey = `${def.key}_mask_text`;
+                      const enabled = reminderClass[enabledKey] || false;
+                      const update = (patch) => {
+                        const next = { ...reminderClass, ...patch };
+                        setReminderClass(next);
+                        persistReminder(next);
+                      };
+                      return (
+                        <div className={styles.reminderItemCard} key={def.key}>
+                          <div className={styles.reminderItemHead}>
+                            <div className={styles.reminderItemHeading}>
+                              <div className={styles.reminderItemTitle}>{def.title}</div>
+                              <p className={styles.fieldHelp}>{def.desc}</p>
+                            </div>
+                            <Switch
+                              checked={enabled}
+                              onChange={(_e, d) => update({ [enabledKey]: d.checked === true })}
+                            />
                           </div>
-                          <Switch
-                            checked={enabled}
-                            onChange={(_e, d) => update({ [enabledKey]: d.checked === true })}
-                          />
-                        </div>
-                        {enabled && (
-                          <div className="reminder-item-body">
-                            <label className="checkbox-row">
+                          {enabled && (
+                            <div className={styles.reminderItemBody}>
                               <Checkbox
+                                label="启用语音"
                                 checked={reminderClass[voiceKey] === true}
                                 onChange={(_e, d) => update({ [voiceKey]: d.checked === true })}
                               />
-                              <span>启用语音</span>
-                            </label>
-                            {def.key === 'upcoming' && (
-                              <div className="field">
-                                <label>课前提醒时间（秒）</label>
+                              {def.key === 'upcoming' && (
+                                <Field label="课前提醒时间（秒）" hint="距离上课剩余多少秒时提醒">
+                                  <Input
+                                    type="number"
+                                    input={{ step: 1 }}
+                                    value={String(reminderClass.upcoming_seconds ?? 300)}
+                                    onChange={(e) => update({ upcoming_seconds: Number(e.target.value) })}
+                                  />
+                                </Field>
+                              )}
+                              <Field label="提醒文字（次级提醒）" hint="强提醒结束后显示在课表组件上的次级提醒文字；启用语音时朗读该文字。">
                                 <Input
-                                  type="number"
-                                  step="1"
-                                  value={String(reminderClass.upcoming_seconds ?? 300)}
-                                  onChange={(e) => update({ upcoming_seconds: Number(e.target.value) })}
+                                  type="text"
+                                  placeholder={def.defaultText}
+                                  value={reminderClass[textKey] || ''}
+                                  onChange={(e) => update({ [textKey]: e.target.value })}
                                 />
-                                <p className="field-help">距离上课剩余多少秒时提醒</p>
-                              </div>
-                            )}
-                            <div className="field">
-                              <label>提醒文字（次级提醒）</label>
-                              <Input
-                                type="text"
-                                placeholder={def.defaultText}
-                                value={reminderClass[textKey] || ''}
-                                onChange={(e) => update({ [textKey]: e.target.value })}
-                              />
-                              <p className="field-help">强提醒结束后显示在课表组件上的次级提醒文字；启用语音时朗读该文字。</p>
+                              </Field>
+                              <Field label="遮罩文字" hint="强提醒遮罩上显示的大字；留空时使用提醒文字。">
+                                <Input
+                                  type="text"
+                                  placeholder={def.defaultText}
+                                  value={reminderClass[maskKey] || ''}
+                                  onChange={(e) => update({ [maskKey]: e.target.value })}
+                                />
+                              </Field>
                             </div>
-                            <div className="field">
-                              <label>遮罩文字</label>
-                              <Input
-                                type="text"
-                                placeholder={def.defaultText}
-                                value={reminderClass[maskKey] || ''}
-                                onChange={(e) => update({ [maskKey]: e.target.value })}
-                              />
-                              <p className="field-help">强提醒遮罩上显示的大字；留空时使用提醒文字。</p>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </PageFrame>
+                )}
 
-                <div className={`sub-page${openProvider === 'dismissal' ? ' active' : ''}`}>
-                  <p className="field-help">当天最后一节课结束后发出提醒，每天都可触发一次（按自然日去重）。</p>
-                  <div className="settings-grid">
-                    <div className="field">
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                {openProvider === 'dismissal' && (
+                  <PageFrame active>
+                    <p className={styles.fieldHelp}>当天最后一节课结束后发出提醒，每天都可触发一次。</p>
+                    <div className={styles.settingsGrid}>
+                      <div className={styles.field}>
                         <Switch
+                          label="启用放学提醒"
                           checked={reminderDismissal.enabled === true}
                           onChange={(_e, d) => {
                             const next = { ...reminderDismissal, enabled: d.checked };
@@ -1196,125 +1403,131 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                             persistReminder(undefined, undefined, { dismissal: next });
                           }}
                         />
-                        启用放学提醒
-                      </label>
-                    </div>
-                    <div className="field">
-                      <label>提醒文字</label>
-                      <Input
-                        value={reminderDismissal.text || ''}
-                        placeholder="放学了，路上注意安全"
-                        onChange={(e) => {
-                          const next = { ...reminderDismissal, text: e.target.value };
-                          setReminderDismissal(next);
-                          persistReminder(undefined, undefined, { dismissal: next });
-                        }}
-                      />
-                    </div>
-                    <div className="field">
-                      <label>持续时间（毫秒）</label>
-                      <Input
-                        type="number"
-                        min={1000}
-                        max={60000}
-                        step={1000}
-                        value={String(reminderDismissal.duration || 6000)}
-                        onChange={(e) => {
-                          const next = { ...reminderDismissal, duration: Number(e.target.value) || 6000 };
-                          setReminderDismissal(next);
-                          persistReminder(undefined, undefined, { dismissal: next });
-                        }}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className={`sub-page${openProvider === 'custom' ? ' active' : ''}`}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                    <p className="field-help" style={{ margin: 0 }}>每天到指定时间触发提醒，可设多条。遮罩从课表中央扩散展开并显示文字。</p>
-                    <Button className="win-small" onClick={() => {
-                      const id = `rc-${Date.now()}`;
-                      const updated = [...reminderCustom, { id, time: '12:00', text: '', color: '#114514', duration: 5000 }];
-                      setReminderCustom(updated);
-                      persistReminder(undefined, updated);
-                    }}>新增</Button>
-                  </div>
-                  {reminderCustom.length === 0 ? (
-                    <div className="empty" style={{ padding: '12px' }}>暂无自定义提醒，点击"新增"按钮添加。</div>
-                  ) : (
-                    reminderCustom.map((item, i) => (
-                      <div key={item.id} className="settings-grid" style={{ marginBottom: '12px', paddingBottom: '12px', borderBottom: '1px solid var(--colorNeutralStroke2)' }}>
-                        <div className="field">
-                          <label>时间</label>
-                          <Input
-                            type="text"
-                            placeholder="HH:MM"
-                            value={item.time || ''}
-                            onChange={(e) => {
-                              const updated = reminderCustom.map((it, j) => j === i ? { ...it, time: e.target.value } : it);
-                              setReminderCustom(updated);
-                              persistReminder(undefined, updated);
-                            }}
-                          />
-                        </div>
-                        <div className="field">
-                          <label>提醒文字</label>
-                          <Input
-                            type="text"
-                            value={item.text || ''}
-                            onChange={(e) => {
-                              const updated = reminderCustom.map((it, j) => j === i ? { ...it, text: e.target.value } : it);
-                              setReminderCustom(updated);
-                              persistReminder(undefined, updated);
-                            }}
-                          />
-                        </div>
-                        <div className="field">
-                          <label>遮罩颜色</label>
-                          <input
-                            type="color"
-                            className="native-color"
-                            value={item.color || accentColor || '#0078d4'}
-                            title="取色过程中不会保存，关闭取色器或点击其它位置后才保存；未自定义时跟随系统强调色"
-                            onChange={(e) => {
-                              // 取色过程中只更新界面，不落盘：否则每动一下就会被保存导致取色器关闭
-                              const updated = reminderCustom.map((it, j) => j === i ? { ...it, color: e.target.value } : it);
-                              setReminderCustom(updated);
-                            }}
-                            onBlur={() => persistReminder(undefined, reminderCustom)}
-                            onKeyUp={(e) => { if (e.key === 'Enter') persistReminder(undefined, reminderCustom); }}
-                          />
-                        </div>
-                        <div className="field">
-                          <label>持续毫秒</label>
-                          <Input
-                            type="number"
-                            step="100"
-                            value={String(item.duration ?? 5000)}
-                            onChange={(e) => {
-                              const updated = reminderCustom.map((it, j) => j === i ? { ...it, duration: Number(e.target.value) } : it);
-                              setReminderCustom(updated);
-                              persistReminder(undefined, updated);
-                            }}
-                          />
-                        </div>
-                        <div className="field" style={{ alignSelf: 'flex-end' }}>
-                          <Button className="win-small" onClick={() => {
-                            const updated = reminderCustom.filter((_, j) => j !== i);
-                            setReminderCustom(updated);
-                            persistReminder(undefined, updated);
-                          }}>删除</Button>
-                        </div>
                       </div>
-                    ))
-                  )}
-                </div>
+                      <Field label="提醒文字">
+                        <Input
+                          value={reminderDismissal.text || ''}
+                          placeholder="放学了，路上注意安全"
+                          onChange={(e) => {
+                            const next = { ...reminderDismissal, text: e.target.value };
+                            setReminderDismissal(next);
+                            persistReminder(undefined, undefined, { dismissal: next });
+                          }}
+                        />
+                      </Field>
+                      <Field label="持续时间（毫秒）">
+                        <Input
+                          type="number"
+                          input={{ min: 1000, max: 60000, step: 1000 }}
+                          value={String(reminderDismissal.duration || 6000)}
+                          onChange={(e) => {
+                            const next = { ...reminderDismissal, duration: Number(e.target.value) || 6000 };
+                            setReminderDismissal(next);
+                            persistReminder(undefined, undefined, { dismissal: next });
+                          }}
+                        />
+                      </Field>
+                    </div>
+                  </PageFrame>
+                )}
 
-                <div className={`sub-page${openProvider === 'weather' ? ' active' : ''}`}>
-                  <div className="settings-grid">
-                    <div className="field">
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                {openProvider === 'custom' && (
+                  <PageFrame active>
+                    <div className={styles.customReminderHead}>
+                      <p className={styles.fieldHelp}>每天到指定时间触发提醒，可设多条。</p>
+                      <Button
+                        size="small"
+                        icon={<AddRegular />}
+                        onClick={() => {
+                          const id = `rc-${Date.now()}`;
+                          const updated = [...reminderCustom, { id, time: '12:00', text: '', color: '#114514', duration: 5000 }];
+                          setReminderCustom(updated);
+                          persistReminder(undefined, updated);
+                        }}
+                      >
+                        新增
+                      </Button>
+                    </div>
+                    {reminderCustom.length === 0 ? (
+                      <div className={styles.empty}>暂无自定义提醒，点击"新增"按钮添加。</div>
+                    ) : (
+                      reminderCustom.map((item, i) => (
+                        <div key={item.id} className={mergeClasses(styles.settingsGrid, styles.customReminderItem)}>
+                          <Field label="时间">
+                            <Input
+                              type="text"
+                              placeholder="HH:MM"
+                              value={item.time || ''}
+                              onChange={(e) => {
+                                const updated = reminderCustom.map((it, j) => j === i ? { ...it, time: e.target.value } : it);
+                                setReminderCustom(updated);
+                                persistReminder(undefined, updated);
+                              }}
+                            />
+                          </Field>
+                          <Field label="提醒文字">
+                            <Input
+                              type="text"
+                              value={item.text || ''}
+                              onChange={(e) => {
+                                const updated = reminderCustom.map((it, j) => j === i ? { ...it, text: e.target.value } : it);
+                                setReminderCustom(updated);
+                                persistReminder(undefined, updated);
+                              }}
+                            />
+                          </Field>
+                          <Field label="遮罩颜色">
+                            <Input
+                              className={styles.colorInput}
+                              type="color"
+                              value={item.color || accentColor || '#0078d4'}
+                              title="取色过程中不会保存，关闭取色器或点击其它位置后才保存；未自定义时跟随系统强调色"
+                              onChange={(e) => {
+                                // 取色过程中只更新界面，不落盘：否则每动一下就会被保存导致取色器关闭
+                                const updated = reminderCustom.map((it, j) => j === i ? { ...it, color: e.target.value } : it);
+                                setReminderCustom(updated);
+                              }}
+                              onBlur={() => persistReminder(undefined, reminderCustom)}
+                              onKeyUp={(e) => { if (e.key === 'Enter') persistReminder(undefined, reminderCustom); }}
+                            />
+                          </Field>
+                          <Field label="持续毫秒">
+                            <Input
+                              type="number"
+                              input={{ step: 100 }}
+                              value={String(item.duration ?? 5000)}
+                              onChange={(e) => {
+                                const updated = reminderCustom.map((it, j) => j === i ? { ...it, duration: Number(e.target.value) } : it);
+                                setReminderCustom(updated);
+                                persistReminder(undefined, updated);
+                              }}
+                            />
+                          </Field>
+                          <div className={styles.fieldEnd}>
+                            <Button
+                              size="small"
+                              icon={<DeleteRegular />}
+                              onClick={() => {
+                                const updated = reminderCustom.filter((_, j) => j !== i);
+                                setReminderCustom(updated);
+                                persistReminder(undefined, updated);
+                              }}
+                            >
+                              删除
+                            </Button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </PageFrame>
+                )}
+
+                {openProvider === 'weather' && (
+                  <PageFrame active>
+                    <div className={styles.settingsGrid}>
+                      <div className={styles.field}>
                         <Switch
+                          label="启用每日天气提醒"
                           checked={reminderWeather.enabled || false}
                           onChange={(e, d) => {
                             const next = { ...reminderWeather, enabled: d.checked };
@@ -1322,34 +1535,29 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                             persistReminder(undefined, undefined, { weather: next });
                           }}
                         />
-                        启用每日天气提醒
-                      </label>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="rwTime">播报时间</label>
-                      <Input
-                        id="rwTime"
-                        type="text"
-                        placeholder="HH:MM"
-                        value={reminderWeather.time || '07:00'}
-                        onChange={(e) => {
-                          const next = { ...reminderWeather, time: e.target.value };
-                          setReminderWeather(next);
-                          persistReminder(undefined, undefined, { weather: next });
-                        }}
-                      />
-                      <p className="field-help">每天到该时间播报一次天气</p>
-                    </div>
-                    <div className="field">
-                      <label>城市</label>
-                      <p className="field-help" style={{ margin: 0 }}>
-                        天气提醒使用【天气】页面设置的位置（当前为 {reminderWeather.city || '自动定位'}）；
-                        如需更换城市或改用坐标定位，请到【天气】页面调整。极端天气预警会跳过【天气】页面中“排除的气象预警”关键词。
-                      </p>
-                    </div>
-                    <div className="field">
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      </div>
+                      <Field label="播报时间" hint="每天到该时间播报一次天气">
+                        <Input
+                          type="text"
+                          placeholder="HH:MM"
+                          value={reminderWeather.time || '07:00'}
+                          onChange={(e) => {
+                            const next = { ...reminderWeather, time: e.target.value };
+                            setReminderWeather(next);
+                            persistReminder(undefined, undefined, { weather: next });
+                          }}
+                        />
+                      </Field>
+                      <div className={styles.field}>
+                        <span className={styles.cssVarLabel}>城市</span>
+                        <p className={styles.fieldHelp}>
+                          天气提醒使用【天气】页面设置的位置（当前为 {reminderWeather.city || '自动定位'}）；
+                          如需更换城市或改用坐标定位，请到【天气】页面调整。极端天气预警会跳过【天气】页面中“排除的气象预警”关键词。
+                        </p>
+                      </div>
+                      <div className={styles.field}>
                         <Switch
+                          label="极端天气提醒"
                           checked={reminderWeather.extreme_enabled || false}
                           onChange={(e, d) => {
                             const next = { ...reminderWeather, extreme_enabled: d.checked };
@@ -1357,13 +1565,10 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                             persistReminder(undefined, undefined, { weather: next });
                           }}
                         />
-                        极端天气提醒
-                      </label>
-                      <p className="field-help">每 10 分钟检测一次，遇到大雨、冻雨、大雪、强阵雨、雷暴等极端天气立即提醒，同一种天气每天最多提醒一次。</p>
-                    </div>
-                    <div className="field">
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      </div>
+                      <div className={styles.field}>
                         <Switch
+                          label="地震预警"
                           checked={reminderWeather.quake_enabled || false}
                           onChange={(e, d) => {
                             const next = { ...reminderWeather, quake_enabled: d.checked };
@@ -1371,132 +1576,137 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                             persistReminder(undefined, undefined, { weather: next });
                           }}
                         />
-                        地震预警
-                      </label>
-                      <p className="field-help">每分钟比对中国地震台网速报，新发布的 4.0 级以上、30 分钟内发生的地震立即提醒，按事件编号去重不重复通知。</p>
-                    </div>
-                  </div>
-                  <p className="field-help">每日播报内容形如"太原 12° 晴"；遇到雨、雪、雷、雾等天气时文案会追加"注意天气变化"提示。</p>
-                </div>
-              </div>
-
-              {/* 高级设置：音效 / 置顶 / 全屏，二级菜单切换 */}
-              <div className={`panel${reminderEnabled ? '' : ' panel-disabled'}`} style={{ display: reminderSectionTab === 'advanced' ? '' : 'none' }}>
-                <h3>高级设置</h3>
-                <div className="sub-tabs" role="tablist">
-                  {[
-                    { key: 'sound', label: '提醒音效' },
-                    { key: 'ontop', label: '提醒置顶' },
-                    { key: 'fullscreen', label: '全屏提醒' },
-                  ].map((tab) => (
-                    <button
-                      type="button"
-                      key={tab.key}
-                      className={`sub-tab${reminderAdvancedTab === tab.key ? ' active' : ''}`}
-                      onClick={() => setReminderAdvancedTab(tab.key)}
-                    >{tab.label}</button>
-                  ))}
-                </div>
-
-                <div className={`sub-page${reminderAdvancedTab === 'sound' ? ' active' : ''}`}>
-                  <div className="settings-grid">
-                    <div className="field">
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <Switch
-                          checked={reminderAdvanced.sound_enabled || false}
-                          onChange={(e, d) => {
-                            const next = { ...reminderAdvanced, sound_enabled: d.checked };
-                            setReminderAdvanced(next);
-                            persistReminder(undefined, undefined, { advanced: next });
-                          }}
-                        />
-                        提醒时播放音效
-                      </label>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="rwSoundSource">声音来源</label>
-                      <Select
-                        id="rwSoundSource"
-                        value={reminderAdvanced.sound_source === 'custom' ? 'custom' : 'builtin'}
-                        onChange={(e) => {
-                          const next = { ...reminderAdvanced, sound_source: e.target.value };
-                          setReminderAdvanced(next);
-                          persistReminder(undefined, undefined, { advanced: next });
-                        }}
-                      >
-                        <option value="builtin">内置提示音（叮咚）</option>
-                        <option value="custom">自定义音频文件</option>
-                      </Select>
-                    </div>
-                    {reminderAdvanced.sound_source === 'custom' ? (
-                      <div className="field">
-                        <label>音频文件</label>
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                          <Input
-                            type="text"
-                            readOnly
-                            placeholder="点击右侧选择 mp3 / wav 文件"
-                            value={reminderAdvanced.sound_file || ''}
-                            style={{ flex: 1 }}
-                          />
-                          <Button className="win-small" onClick={async () => {
-                            const picked = await ipcRenderer.invoke('select-reminder-sound');
-                            if (picked) {
-                              const next = { ...reminderAdvanced, sound_file: picked };
-                              setReminderAdvanced(next);
-                              persistReminder(undefined, undefined, { advanced: next });
-                            }
-                          }}>选择</Button>
-                        </div>
                       </div>
-                    ) : null}
-                    <div className="field" style={{ alignSelf: 'flex-end' }}>
-                      <Button className="win-small" onClick={() => previewReminderSound(reminderAdvanced)}>试听</Button>
                     </div>
-                  </div>
-                </div>
+                  </PageFrame>
+                )}
 
-                <div className={`sub-page${reminderAdvancedTab === 'ontop' ? ' active' : ''}`}>
-                  <div className="settings-grid">
-                    <div className="field">
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <Switch
-                          checked={reminderAdvanced.ontop_enabled || false}
-                          onChange={(e, d) => {
-                            const next = { ...reminderAdvanced, ontop_enabled: d.checked };
-                            setReminderAdvanced(next);
-                            persistReminder(undefined, undefined, { advanced: next });
-                          }}
-                        />
-                        提醒期间窗口置顶
-                      </label>
-                      <p className="field-help">提醒弹出的几秒钟内把课表窗口临时提到最前，结束后自动恢复原来的置顶设置。</p>
-                    </div>
-                  </div>
-                </div>
+                {reminderSectionTab === 'advanced' && (
+                  <>
+                    <h3 className={styles.panelTitle}>高级设置</h3>
+                    <TabList
+                      className={styles.subTabs}
+                      selectedValue={reminderAdvancedTab}
+                      onTabSelect={(_event, data) => setReminderAdvancedTab(data.value)}
+                    >
+                      <Tab value="sound">提醒音效</Tab>
+                      <Tab value="ontop">提醒置顶</Tab>
+                      <Tab value="fullscreen">全屏提醒</Tab>
+                    </TabList>
 
-                <div className={`sub-page${reminderAdvancedTab === 'fullscreen' ? ' active' : ''}`}>
-                  <div className="settings-grid">
-                    <div className="field">
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <Switch
-                          checked={reminderAdvanced.fullscreen_enabled || false}
-                          onChange={(e, d) => {
-                            const next = { ...reminderAdvanced, fullscreen_enabled: d.checked };
-                            setReminderAdvanced(next);
-                            persistReminder(undefined, undefined, { advanced: next });
-                          }}
-                        />
-                        全屏提醒
-                      </label>
-                      <p className="field-help">在普通提醒（课表条遮罩与文字）的基础上，额外在全屏叠加一层提醒颜色的光效：从课表条位置向全屏扩散，持续 1 秒（前 0.3 秒渐显扩散、后 0.7 秒渐隐），与提醒时长无关；光效窗口点击穿透，不影响正常操作。</p>
-                    </div>
-                  </div>
-                </div>
+                    {reminderAdvancedTab === 'sound' && (
+                      <PageFrame active>
+                        <div className={styles.settingsGrid}>
+                          <div className={styles.field}>
+                            <Switch
+                              label="提醒时播放音效"
+                              checked={reminderAdvanced.sound_enabled || false}
+                              onChange={(e, d) => {
+                                const next = { ...reminderAdvanced, sound_enabled: d.checked };
+                                setReminderAdvanced(next);
+                                persistReminder(undefined, undefined, { advanced: next });
+                              }}
+                            />
+                          </div>
+                          <Field label="声音来源">
+                            <Select
+                              value={reminderAdvanced.sound_source === 'custom' ? 'custom' : 'builtin'}
+                              onChange={(e) => {
+                                const next = { ...reminderAdvanced, sound_source: e.target.value };
+                                setReminderAdvanced(next);
+                                persistReminder(undefined, undefined, { advanced: next });
+                              }}
+                            >
+                              <option value="builtin">内置提示音（叮咚）</option>
+                              <option value="custom">自定义音频文件</option>
+                            </Select>
+                          </Field>
+                          {reminderAdvanced.sound_source === 'custom' ? (
+                            <Field label="音频文件">
+                              <div className={styles.audioRow}>
+                                <Input
+                                  className={styles.audioInput}
+                                  type="text"
+                                  readOnly
+                                  placeholder="点击右侧选择 mp3 / wav 文件"
+                                  value={reminderAdvanced.sound_file || ''}
+                                />
+                                <Button
+                                  size="small"
+                                  onClick={async () => {
+                                    const picked = await ipcRenderer.invoke('select-reminder-sound');
+                                    if (picked) {
+                                      const next = { ...reminderAdvanced, sound_file: picked };
+                                      setReminderAdvanced(next);
+                                      persistReminder(undefined, undefined, { advanced: next });
+                                    }
+                                  }}
+                                >
+                                  选择
+                                </Button>
+                              </div>
+                            </Field>
+                          ) : null}
+                          <div className={styles.fieldEnd}>
+                            <Button
+                              size="small"
+                              icon={<ArrowResetRegular />}
+                              onClick={() => previewReminderSound(reminderAdvanced)}
+                            >
+                              试听
+                            </Button>
+                          </div>
+                        </div>
+                      </PageFrame>
+                    )}
+
+                    {reminderAdvancedTab === 'ontop' && (
+                      <PageFrame active>
+                        <div className={styles.settingsGrid}>
+                          <div className={styles.field}>
+                            <Switch
+                              label="提醒期间窗口置顶"
+                              checked={reminderAdvanced.ontop_enabled || false}
+                              onChange={(e, d) => {
+                                const next = { ...reminderAdvanced, ontop_enabled: d.checked };
+                                setReminderAdvanced(next);
+                                persistReminder(undefined, undefined, { advanced: next });
+                              }}
+                            />
+                            <p
+                              className={styles.fieldHelp}
+                              title="弹出后的几秒内临时置顶，结束后恢复原来的置顶设置。"
+                            >
+                              提醒期间临时置顶课表窗口。
+                            </p>
+                          </div>
+                        </div>
+                      </PageFrame>
+                    )}
+
+                    {reminderAdvancedTab === 'fullscreen' && (
+                      <PageFrame active>
+                        <div className={styles.settingsGrid}>
+                          <div className={styles.field}>
+                            <Switch
+                              label="全屏提醒"
+                              checked={reminderAdvanced.fullscreen_enabled || false}
+                              onChange={(e, d) => {
+                                const next = { ...reminderAdvanced, fullscreen_enabled: d.checked };
+                                setReminderAdvanced(next);
+                                persistReminder(undefined, undefined, { advanced: next });
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </PageFrame>
+                    )}
+                  </>
+                )}
               </div>
-            </section>
+            </PageFrame>
 
-            <section className={`ss-page${activePage === 'automation' ? ' active' : ''}`}>
+            <PageFrame active={activePage === 'automation'}>
               <AutomationPage
                 automationRules={automationRules}
                 onChange={(next) => {
@@ -1504,25 +1714,30 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                   persistSettings((s) => { s.automation_rules = next; }, '自动化规则已保存');
                 }}
               />
-            </section>
+            </PageFrame>
 
-            <section className={`ss-page${activePage === 'update' ? ' active' : ''}`}>
+            <PageFrame active={activePage === 'update'}>
               <UpdatePage onStatus={setStatus} />
-            </section>
+            </PageFrame>
 
-            <section className={`ss-page${activePage === 'about' ? ' active' : ''}`}>
+            <PageFrame active={activePage === 'about'}>
               <AboutPage />
-            </section>
-
-            </main>
+            </PageFrame>
           </div>
-          <div className="shell-status" aria-live="polite">{status}</div>
+          {status && (
+            <div
+              className={mergeClasses(styles.statusToast, statusVisible && styles.statusToastVisible)}
+              role="status"
+              aria-live="polite"
+            >
+              {status}
+            </div>
+          )}
         </div>
       </div>
     </>
   );
 }
-
 createRoot(document.getElementById('root')).render(<SoftwareSettingsRoot />);
 
 function SoftwareSettingsRoot() {

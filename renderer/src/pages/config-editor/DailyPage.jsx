@@ -1,6 +1,11 @@
-import { useLayoutEffect, useRef } from 'react';
-import { Button, Input, Select } from '@fluentui/react-components';
+import { mergeClasses } from '@fluentui/react-components';
+import { fluentComponents } from '@pstrikez/fluent-winui-theme';
+import { AddRegular, DeleteRegular } from '@fluentui/react-icons';
+import Select from '../../common/WinSelect.jsx';
 import { getTimetableSlotCount } from './config-utils.js';
+import { useStyles } from './styles.js';
+
+const { Button, Field, Input } = fluentComponents;
 
 const WEEK_DAYS = [
   ['星期一', 1],
@@ -12,6 +17,8 @@ const WEEK_DAYS = [
   ['星期日', 0],
 ];
 
+const WEEKLY_COLUMNS = [null, 'weeklyColumns1', 'weeklyColumns2', 'weeklyColumns3', 'weeklyColumns4'];
+
 export default function DailyPage({
   config,
   bump,
@@ -22,55 +29,29 @@ export default function DailyPage({
   onDeleteDay,
   onAddSlot,
 }) {
-  const layoutRef = useRef(null);
-  const navRef = useRef(null);
-  const tablePanelRef = useRef(null);
-  const propertyPanelRef = useRef(null);
+  const styles = useStyles();
 
   const days = Array.isArray(config?.daily_class) ? config.daily_class : [];
   const configuredSchedule = Array.isArray(config?.daily_schedule) ? config.daily_schedule : [];
   const timetableOptions = config && config.timetable ? Object.keys(config.timetable) : ['workday', 'weekend'];
 
-  // 与旧版 applyDailyTableLayout 相同的宽度钳制
-  useLayoutEffect(() => {
-    const apply = () => {
-      const layout = layoutRef.current;
-      const tablePanel = tablePanelRef.current;
-      const propertyPanel = propertyPanelRef.current;
-      if (!layout || !tablePanel || !propertyPanel) return;
-      if (window.matchMedia('(max-width: 980px)').matches) {
-        tablePanel.style.width = '';
-        tablePanel.style.maxWidth = '';
-        propertyPanel.style.width = '';
-        propertyPanel.style.minWidth = '';
-        return;
-      }
-      const availableWidth = layout.clientWidth;
-      const leftNavWidth = navRef.current?.offsetWidth || 180;
-      const gap = 22;
-      const targetWidth = Math.max(320, availableWidth - leftNavWidth - 280 - gap * 3 - 10);
-      const finalTableWidth = Math.min(Math.max(320, targetWidth), 760);
-      const propertyWidth = Math.min(280, Math.max(220, availableWidth - finalTableWidth - leftNavWidth - 28));
-      tablePanel.style.width = `${finalTableWidth}px`;
-      tablePanel.style.maxWidth = `${finalTableWidth}px`;
-      propertyPanel.style.width = `${propertyWidth}px`;
-      propertyPanel.style.minWidth = `${propertyWidth}px`;
-    };
-    apply();
-    window.addEventListener('resize', apply);
-    return () => window.removeEventListener('resize', apply);
-  });
-
   if (days.length === 0) {
     return (
       <>
         <ScheduleMap days={days} configuredSchedule={configuredSchedule} config={config} bump={bump} />
-        <div className="daily-layout" ref={layoutRef}>
-          <aside className="day-nav" ref={navRef}>
-            <Button className="day-nav-add win-small win-primary" appearance="primary" onClick={onAddDay}>新建课表</Button>
-            <div className="empty">暂无课表</div>
+        <div className={styles.dailyLayout}>
+          <aside className={styles.dayNav}>
+            <Button
+              className={styles.dayNavAdd}
+              appearance="primary"
+              icon={<AddRegular />}
+              onClick={onAddDay}
+            >
+              新建课表
+            </Button>
+            <div className={styles.empty}>暂无课表</div>
           </aside>
-          <div className="day-editor"><div className="empty">暂无课表配置</div></div>
+          <div className={styles.dayEditor}><div className={styles.empty}>暂无课表配置</div></div>
         </div>
       </>
     );
@@ -133,30 +114,38 @@ export default function DailyPage({
   return (
     <>
       <ScheduleMap days={days} configuredSchedule={configuredSchedule} config={config} bump={bump} />
-      <div className="daily-layout" ref={layoutRef}>
-        <aside className="day-nav" ref={navRef}>
-          <Button className="day-nav-add win-small win-primary" appearance="primary" onClick={onAddDay}>新建课表</Button>
+      <div className={styles.dailyLayout}>
+        <aside className={styles.dayNav}>
+          <Button
+            className={styles.dayNavAdd}
+            appearance="primary"
+            icon={<AddRegular />}
+            onClick={onAddDay}
+          >
+            新建课表
+          </Button>
           {days.map((item, index) => (
-            <button
-              type="button"
+            <Button
               key={index}
-              className={`day-nav-item${index === dayIndex ? ' active' : ''}`}
+              appearance="subtle"
+              className={mergeClasses(styles.dayNavItem, index === dayIndex && styles.dayNavItemActive)}
+              title={item.Chinese || `第${index + 1}天`}
               onClick={() => setActiveDayIndex(index)}
             >
               {item.Chinese || `第${index + 1}天`} ({item.English || 'DAY'})
-            </button>
+            </Button>
           ))}
         </aside>
 
-        <div className="day-editor">
-          <div className="day-editor-card group-card" data-day-index={dayIndex}>
-            <div className="day-table-panel" ref={tablePanelRef}>
-              <h3>{day.Chinese || `第${dayIndex + 1}天`} ({day.English || 'DAY'})</h3>
-              <table className="vertical-table">
+        <div className={styles.dayEditor}>
+          <div className={styles.dayEditorCard} data-day-index={dayIndex}>
+            <div className={styles.dayTablePanel}>
+              <h3 className={styles.panelTitle}>{day.Chinese || `第${dayIndex + 1}天`} ({day.English || 'DAY'})</h3>
+              <table className={styles.table}>
                 <thead>
                   <tr>
-                    <th>节次</th>
-                    <th>课程内容</th>
+                    <th className={mergeClasses(styles.headCell, styles.slotCell)}>节次</th>
+                    <th className={styles.headCell}>课程内容</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -166,12 +155,15 @@ export default function DailyPage({
                     const rotationWeeks = Math.min(Math.max(Array.isArray(value) ? value.length : 1, 1), 4);
                     return (
                       <tr key={slotIndex}>
-                        <td>第 {slotIndex + 1} 节</td>
-                        <td>
-                          <div className="slot-rotation-control">
-                            <label htmlFor={`rotation-weeks-${dayIndex}-${slotIndex}`}>轮换周数</label>
+                        <td className={mergeClasses(styles.cell, styles.slotCell)}>第 {slotIndex + 1} 节</td>
+                        <td className={styles.cell}>
+                          <Field
+                            className={styles.slotRotationControl}
+                            label="轮换周数"
+                            orientation="horizontal"
+                          >
                             <Select
-                              id={`rotation-weeks-${dayIndex}-${slotIndex}`}
+                              aria-label="轮换周数"
                               value={String(rotationWeeks)}
                               onChange={(event) => changeRotationWeeks(slotIndex, Number(event.target.value))}
                             >
@@ -180,23 +172,23 @@ export default function DailyPage({
                               <option value="3">3 周</option>
                               <option value="4">4 周</option>
                             </Select>
-                          </div>
-                          <div className="weekly-inputs" style={{ '--rotation-weeks': rotationWeeks }}>
+                          </Field>
+                          <div className={mergeClasses(styles.weeklyInputs, styles[WEEKLY_COLUMNS[rotationWeeks]])}>
                             {Array.from({ length: rotationWeeks }, (_, weekIndex) => (
-                              <div className="weekly-input" key={weekIndex}>
-                                {rotationWeeks > 1 && (
-                                  <label className="weekly-label" htmlFor={`day-${dayIndex}-slot-${slotIndex}-week-${weekIndex}`}>
-                                    第 {weekIndex + 1} 周
-                                  </label>
-                                )}
+                              <Field
+                                key={weekIndex}
+                                className={styles.weeklyInput}
+                                size="small"
+                                label={rotationWeeks > 1 ? `第 ${weekIndex + 1} 周` : undefined}
+                              >
                                 <Select
-                                  id={`day-${dayIndex}-slot-${slotIndex}-week-${weekIndex}`}
+                                  aria-label={`第 ${slotIndex + 1} 节 第 ${weekIndex + 1} 周课程`}
                                   value={weeklyValues[weekIndex] ?? ''}
                                   onChange={(event) => changeSubject(slotIndex, weekIndex, rotationWeeks, event.target.value)}
                                 >
                                   {subjectOptions}
                                 </Select>
-                              </div>
+                              </Field>
                             ))}
                           </div>
                         </td>
@@ -205,33 +197,30 @@ export default function DailyPage({
                   })}
                 </tbody>
               </table>
-              <div className="inline-actions">
-                <Button className="win-small" onClick={() => onAddSlot(dayIndex)}>新增一节</Button>
+              <div className={styles.rowActions}>
+                <Button icon={<AddRegular />} onClick={() => onAddSlot(dayIndex)}>新增一节</Button>
               </div>
             </div>
 
-            <div className="property-panel" ref={propertyPanelRef}>
-              <h3>其它设置</h3>
-              <div className="field">
-                <label htmlFor={`day-name-${dayIndex}`}>中文</label>
+            <div className={styles.propertyPanel}>
+              <h3 className={styles.panelTitle}>其它设置</h3>
+              <Field label="中文">
                 <Input
-                  id={`day-name-${dayIndex}`}
+                  className={styles.wideControl}
                   value={day.Chinese || ''}
                   onChange={(event) => mutateDay(() => { day.Chinese = event.target.value; })}
                 />
-              </div>
-              <div className="field">
-                <label htmlFor={`day-en-${dayIndex}`}>英文</label>
+              </Field>
+              <Field label="英文">
                 <Input
-                  id={`day-en-${dayIndex}`}
+                  className={styles.wideControl}
                   value={day.English || ''}
                   onChange={(event) => mutateDay(() => { day.English = event.target.value; })}
                 />
-              </div>
-              <div className="field">
-                <label htmlFor={`day-timetable-${dayIndex}`}>时间表类型</label>
+              </Field>
+              <Field label="时间表类型">
                 <Select
-                  id={`day-timetable-${dayIndex}`}
+                  aria-label="时间表类型"
                   value={safeTimetable}
                   onChange={(event) => changeDayTimetable(event.target.value)}
                 >
@@ -239,9 +228,13 @@ export default function DailyPage({
                     <option key={option} value={option}>{option}</option>
                   ))}
                 </Select>
-              </div>
-              <div className="inline-actions">
-                <Button className="win-small danger-outline" onClick={() => onDeleteDay(dayIndex)}>
+              </Field>
+              <div className={styles.rowActions}>
+                <Button
+                  className={styles.dangerButton}
+                  icon={<DeleteRegular />}
+                  onClick={() => onDeleteDay(dayIndex)}
+                >
                   删除该日课表
                 </Button>
               </div>
@@ -259,6 +252,7 @@ export default function DailyPage({
 // 开学日期与整体轮换偏移在「软件设置 → 基础设置」维护（settings.js），此处不涉及。
 
 function ScheduleMap({ days, configuredSchedule, config, bump }) {
+  const styles = useStyles();
   // 首帧配置可能尚未读取完成（config 为 null），渲染路径全部走可选链
   const dayRotation = config?.daily_rotation && typeof config.daily_rotation === 'object'
     ? config.daily_rotation
@@ -325,14 +319,14 @@ function ScheduleMap({ days, configuredSchedule, config, bump }) {
     : <option value="">暂无课表</option>;
 
   return (
-    <div className="panel schedule-map-panel">
-      <h3>每天加载的课表</h3>
-      <table className="schedule-map-table">
+    <div className={styles.panel}>
+      <h3 className={styles.panelTitle}>每天加载的课表</h3>
+      <table className={styles.table}>
         <thead>
           <tr>
-            <th style={{ width: '12%' }}>星期</th>
-            <th style={{ width: '132px' }}>轮换模式</th>
-            <th>需要加载的课表</th>
+            <th className={mergeClasses(styles.headCell, styles.colDayName)}>星期</th>
+            <th className={mergeClasses(styles.headCell, styles.colMode)}>轮换模式</th>
+            <th className={styles.headCell}>需要加载的课表</th>
           </tr>
         </thead>
         <tbody>
@@ -350,10 +344,10 @@ function ScheduleMap({ days, configuredSchedule, config, bump }) {
             const entryCount = cycle >= 2 ? cycle : 1;
             return (
               <tr key={dayOfWeek}>
-                <td>{name}</td>
-                <td>
+                <td className={styles.cell}>{name}</td>
+                <td className={styles.cell}>
                   <Select
-                    id={`day-mode-${dayOfWeek}`}
+                    aria-label={`${name}轮换模式`}
                     disabled={!days.length}
                     value={mode}
                     onChange={(event) => changeDayMode(dayOfWeek, event.target.value)}
@@ -362,13 +356,16 @@ function ScheduleMap({ days, configuredSchedule, config, bump }) {
                     <option value="multi">多课表轮换</option>
                   </Select>
                 </td>
-                <td>
+                <td className={styles.cell}>
                   {mode === 'multi' ? (
-                    <div className="day-rotation">
-                      <div className="day-rotation-cycle">
-                        <label htmlFor={`day-cycle-${dayOfWeek}`}>轮换周期</label>
+                    <div className={styles.dayRotation}>
+                      <Field
+                        className={styles.dayRotationCycle}
+                        size="small"
+                        label="轮换周期"
+                      >
                         <Select
-                          id={`day-cycle-${dayOfWeek}`}
+                          aria-label={`${name}轮换周期`}
                           disabled={!days.length}
                           value={String(cycle)}
                           onChange={(event) => changeDayCycle(dayOfWeek, Number(event.target.value))}
@@ -378,12 +375,16 @@ function ScheduleMap({ days, configuredSchedule, config, bump }) {
                           <option value="3">3 周</option>
                           <option value="4">4 周</option>
                         </Select>
-                      </div>
+                      </Field>
                       {Array.from({ length: entryCount }, (_, weekIndex) => (
-                        <div className="day-rotation-entry" key={weekIndex}>
-                          <label htmlFor={`day-rot-${dayOfWeek}-${weekIndex}`}>第 {weekIndex + 1} 周</label>
+                        <Field
+                          key={weekIndex}
+                          className={styles.dayRotationEntry}
+                          size="small"
+                          label={`第 ${weekIndex + 1} 周`}
+                        >
                           <Select
-                            id={`day-rot-${dayOfWeek}-${weekIndex}`}
+                            aria-label={`${name}第 ${weekIndex + 1} 周课表`}
                             disabled={!days.length}
                             value={entries[weekIndex] || ''}
                             onChange={(event) => changeDayRotationEntry(dayOfWeek, weekIndex, event.target.value)}
@@ -391,12 +392,14 @@ function ScheduleMap({ days, configuredSchedule, config, bump }) {
                             <option value="">（未选择）</option>
                             {dayOptions}
                           </Select>
-                        </div>
+                        </Field>
                       ))}
                     </div>
                   ) : (
-                    <div className="day-load-row">
+                    <div className={styles.dayLoadRow}>
                       <Select
+                        className={styles.dayLoadSelect}
+                        aria-label={`${name}需要加载的课表`}
                         disabled={!days.length}
                         value={days.length ? String(selectedIndex) : ''}
                         onChange={(event) => {
@@ -417,7 +420,7 @@ function ScheduleMap({ days, configuredSchedule, config, bump }) {
           })}
         </tbody>
       </table>
-      <p className="field-help">
+      <p className={styles.fieldHelp}>
         「轮换模式」按天独立设置：课表内轮换 = 按星期加载所选课表，课表内单节课程可设置多周轮换；
         多课表轮换 = 该天先选轮换周期，再为每一周选择加载的课表。轮换周数由「软件设置 → 基础设置」的
         开学日期与轮换偏移推算，未设置开学日期时从本周开始推算。手动“切换日程 / 加载临时课表”仍然优先。

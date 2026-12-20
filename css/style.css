@@ -37,27 +37,66 @@
     --col-right: #FF3a3a;
     --col-left: rgb(0, 238, 255);
     --col-divider: #aaa;
+    /* 强调进度条：深色沿用当前课程色，浅色单独给高饱和绿 */
+    --col-accent-bar: var(--col-current);
     --bg-base: rgba(0, 0, 0, var(--global-bg-opacity));
+    /* 卡片层次参数：深色只用半透明底，不加高光/阴影/模糊 */
+    --card-highlight: transparent;
+    --card-shadow: 0 0 0 0 rgba(0, 0, 0, 0);
+    --card-backdrop: none;
+    --bg-triangle: var(--bg-base);
+    --progress-track: rgba(128, 128, 128, 0.25);
     /* 语义字体槽位：主题包可在 :root 覆盖这些变量来替换各区域字体。
        --font-mono  倒计时数字 / 自定义文本 / 提醒文字
        --font-base  课表条默认文字
-       --font-bold  当前课程名 / 展开课程名 / 角落星期
-       --font-serif 左右侧栏的节次与时间 */
+       --font-bold  当前课程名 / 展开课程名
+       --font-serif 左右侧栏的节次与时间
+       --font-corner 组件角落的小字（周几 / 天），跟随 --font-bold 默认 */
     --font-mono: JETB;
     --font-base: YouYuan;
     --font-bold: Sou;
     --font-serif: Ali;
+    --font-corner: var(--font-bold);
 }
 
 [data-theme="light"] {
-    --col-text: #1a1a1a;
-    --col-current: #0a7d0a;
-    --col-break: #b8860b;
-    --col-ended: #555555;
-    --col-right: #c0392b;
-    --col-left: #0277bd;
-    --col-divider: #ccc;
-    --bg-base: rgba(255, 255, 255, var(--global-bg-opacity));
+    /* 浅色文字整体压深、提纯，避免在浅灰绿底上发灰发虚 */
+    --col-text: #2B3035;
+    --col-current: #1F2328;
+    --col-break: #B45309;
+    --col-ended: #6B7280;
+    --col-right: #0969DA;
+    --col-left: #0969DA;
+    --col-divider: rgba(0, 0, 0, 0.14);
+    --col-accent-bar: #15803D;
+    /* 卡片：白纱 0.45~0.62 叠在浅绿窗底上（不再直接把窗底色当卡片色） */
+    --bg-base: rgba(255, 255, 255, clamp(0.45, var(--global-bg-opacity), 0.62));
+    --card-highlight: rgba(255, 255, 255, 0.75);
+    --card-shadow: 0 4px 12px rgba(0, 40, 25, 0.10);
+    --card-backdrop: blur(14px) saturate(110%);
+    --bg-triangle: rgba(250, 252, 250, 0.95);
+    --progress-track: rgba(0, 0, 0, 0.10);
+}
+
+/* 浅色窗底保持完全透明：壁纸直接透出，只有组件卡片自身带浅色磨砂表面 */
+
+/* 浅色下日期旁的星期用带环境色相的次级深色，日期本身保持蓝色 */
+[data-theme="light"] .dateWeek {
+    color: var(--light-text-secondary, #57606A);
+}
+
+/* 自定义文本（气泡）在浅色下用中性灰，避免深炭灰过于抢眼 */
+[data-theme="light"] .customText {
+    color: var(--accent-text-light, var(--light-text-secondary, #6B7280));
+}
+
+/* 自定义了基础色的气泡：卡片底用同色相低透明染色（浅色约 10%，深色约 18%） */
+.customText[data-accent="true"] {
+    background-color: color-mix(in srgb, var(--accent-text-dark, var(--col-text)) 18%, var(--bg-base));
+}
+
+[data-theme="light"] .customText[data-accent="true"] {
+    background-color: color-mix(in srgb, var(--accent-text-light, var(--col-text)) 10%, rgba(255, 255, 255, 0.88));
 }
 
 .background {
@@ -66,6 +105,10 @@
     padding: var(--container-bg-padding);
     font-size: var(--center-font-size);
     font-weight: 600;
+    /* 浅色卡片：内高光 + 柔和投影 + 轻模糊；深色时这些变量为空值，保持原外观 */
+    box-shadow: inset 0 0 0 1px var(--card-highlight), var(--card-shadow);
+    -webkit-backdrop-filter: var(--card-backdrop);
+    backdrop-filter: var(--card-backdrop);
     /* 外观页滑动条实时预览：圆角/背景透明度/内边距变化时平滑过渡 */
     transition: border-radius .18s ease, background-color .18s ease, padding .18s ease;
 }
@@ -107,13 +150,6 @@
     opacity: 0.2;
 }
 
-/* 位置模式切换中间态：布局已切到新模式、窗口矩形尚未到位的一两帧里，
-   竖排内容会在旧窄视口中大面积出界，整体遮住直到 FLIP 动画首帧就位 */
-body.position-switching #globalContainer,
-body.position-switching .miniCountdown {
-    visibility: hidden;
-}
-
 .componentRow[data-component-row="1"] {
     margin-top: var(--second-component-row-offset, 20px);
 }
@@ -133,6 +169,59 @@ body.position-switching .miniCountdown {
 
 [data-position="top-right"] .componentRow {
     justify-content: flex-end;
+}
+
+/* ===== 顶部居中 / 顶部靠右：所有组件块统一高度 =====
+   高度由渲染层测量最大自然高度后写入 --unified-component-height（见 index.html
+   syncTopComponentHeight）。课表组件下方的悬浮倒计时 .countdownContainer 是
+   绝对定位、不在行流内，且不是 .componentRow 的直接子元素，不受统一高度影响。 */
+[data-position="top"] .componentRow,
+[data-position="top-right"] .componentRow {
+    align-items: stretch;
+}
+
+[data-position="top"] .componentRow > [data-component-slot],
+[data-position="top-right"] .componentRow > [data-component-slot] {
+    height: var(--unified-component-height, auto);
+    box-sizing: border-box;
+}
+
+/* 课表组件：让可视背景块 .classContainer 填满统一高度，课表格子垂直居中 */
+[data-position="top"] .scheduleComponent,
+[data-position="top-right"] .scheduleComponent {
+    display: flex;
+    flex-direction: column;
+}
+
+[data-position="top"] .scheduleComponent > .classContainer,
+[data-position="top-right"] .scheduleComponent > .classContainer {
+    flex: 1 1 auto;
+}
+
+/* 课表格子在加高后的课表条内垂直居中。
+   注意不能给 .classContainer 设 align-items:center：.divider 没有自身高度，
+   依赖父级 flex 默认的 stretch 撑满文字行高，居中会让分割线高度塌陷为 0。 */
+[data-position="top"] .scheduleComponent > .classContainer > .class,
+[data-position="top-right"] .scheduleComponent > .classContainer > .class {
+    align-self: center;
+}
+
+/* 侧栏组件：内容整体垂直居中；数值与角标由 .sidebarLine 固定在同一行，
+   角标按基线对齐呈下标效果，不会因宽度不足换行到数值下方 */
+[data-position="top"] .componentRow > .sidebar,
+[data-position="top-right"] .componentRow > .sidebar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+
+[data-position="top"] .componentRow > .sidebar > .sidebarLine,
+[data-position="top-right"] .componentRow > .sidebar > .sidebarLine {
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    white-space: nowrap;
 }
 
 /* ===== 位置模式：右侧竖排（窗口收窄贴右，行变列、第 1 行最右，行内组件自上而下） ===== */
@@ -225,7 +314,7 @@ body.position-switching .miniCountdown {
     border-radius: 0;
 }
 
-/* ===== 轮播组件：同一时刻只显示一个子组件，淡入淡出切换 ===== */
+/* ===== 轮播组件：同一时刻只显示一个子组件 ===== */
 .carouselComponent {
     position: relative;
     display: flex;
@@ -239,12 +328,57 @@ body.position-switching .miniCountdown {
 
 .carouselSlide.active {
     display: block;
-    animation: carouselFadeIn .35s ease;
 }
 
-@keyframes carouselFadeIn {
-    from { opacity: 0; }
-    to { opacity: 1; }
+/* 切换时组件框（.background）保持常亮，只让文字/数值淡入，避免整块闪烁 */
+.carouselSlide :is(.secondaryReminderText, .secondaryReminderBar, .countdowner, .sidebarLine, .currentTime, .dateProgress) {
+    transition: opacity .35s ease;
+}
+
+.carouselSlide .class {
+    transition: margin .18s ease, opacity .35s ease;
+}
+
+.carouselSlide.entering :is(.class, .secondaryReminderText, .secondaryReminderBar, .countdowner, .sidebarLine, .currentTime, .dateProgress) {
+    opacity: 0;
+}
+
+/* 自定义文本的“框”与文字是同一个元素：只淡化文字颜色，背景块保持不动 */
+.carouselSlide .customText {
+    transition: color .35s ease;
+}
+
+.carouselSlide.entering .customText {
+    color: transparent;
+}
+
+/* 轮播内的子组件不是 .componentRow 的直接子级，默认拿不到统一高度
+   （--unified-component-height），这里补上拉伸规则，保证与同行组件等高 */
+[data-position="top"] .carouselComponent,
+[data-position="top-right"] .carouselComponent {
+    align-items: stretch;
+}
+
+[data-position="top"] .carouselSlide.active,
+[data-position="top-right"] .carouselSlide.active {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+[data-position="top"] .carouselSlide > [data-component-slot],
+[data-position="top-right"] .carouselSlide > [data-component-slot] {
+    flex: 1 1 auto;
+    height: 100%;
+}
+
+/* 轮播内的侧栏组件同样垂直居中（原规则只作用于 .componentRow 的直接子级） */
+[data-position="top"] .carouselSlide > .sidebar,
+[data-position="top-right"] .carouselSlide > .sidebar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
 }
 
 .class {
@@ -258,6 +392,14 @@ body.position-switching .miniCountdown {
 .noClassPlaceholder {
     color: var(--col-break);
     opacity: .9;
+}
+
+/* “仅显示区间课表”在两段课之间的空档里提前显示下一区间课表时，
+   最前面标注的“接下来”（黄色，上课后消失） */
+.nextRangeLabel {
+    color: var(--col-break);
+    white-space: nowrap;
+    align-self: center;
 }
 
 .current {
@@ -349,7 +491,7 @@ body.position-switching .miniCountdown {
     bottom: 0;
     height: 3px;
     border-radius: 2px;
-    background: rgba(128, 128, 128, 0.25);
+    background: var(--progress-track);
     overflow: hidden;
 }
 
@@ -358,7 +500,7 @@ body.position-switching .miniCountdown {
     height: 100%;
     width: 0;
     border-radius: 2px;
-    background: var(--col-current);
+    background: var(--col-accent-bar, var(--col-current));
     transition: width 0.3s linear;
 }
 
@@ -419,7 +561,7 @@ body.position-switching .miniCountdown {
     height: 3px;
     margin-top: 3px;
     border-radius: 2px;
-    background: rgba(128, 128, 128, 0.25);
+    background: var(--progress-track);
     overflow: hidden;
 }
 
@@ -453,9 +595,36 @@ body.position-switching .miniCountdown {
 }
 
 .customText {
-    color: var(--col-text);
+    color: var(--accent-text-dark, var(--col-text));
     font-family: var(--font-mono);
     font-size: var(--center-font-size);
+}
+
+/* 倒计时天数：深/浅两套派生文字色由行内变量提供（见 index.html），无自定义时回退主题色 */
+.countdownDays {
+    color: var(--accent-text-dark, var(--col-text));
+}
+
+[data-theme="light"] .countdownDays {
+    color: var(--accent-text-light, var(--col-text));
+}
+
+/* 倒计时右侧的“天”跟随同一套派生文字色 */
+.rightSidebar .corner {
+    color: var(--accent-text-dark, var(--col-text));
+}
+
+[data-theme="light"] .rightSidebar .corner {
+    color: var(--accent-text-light, var(--col-text));
+}
+
+/* 用户强制使用低对比色时的兜底：浅色下加白色胶囊底承托 */
+[data-theme="light"] .countdownDays[data-low-contrast="true"],
+[data-theme="light"] .customText[data-low-contrast="true"] {
+    background: rgba(255, 255, 255, 0.92);
+    border-radius: 6px;
+    padding: 0 6px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
 /* 插件组件容器：基础外观与自定义文本一致，具体内容由插件自行渲染 */
@@ -479,15 +648,25 @@ body.position-switching .miniCountdown {
     display: inline;
     font-size: var(--corner-font-size);
     color: var(--col-text);
-    font-family: var(--font-bold);
+    font-family: var(--font-corner);
 }
 
 .countdownContainer {
     position: absolute;
-    /* 只过渡位移；宽度/字号必须即时生效，否则定位测量会取到过渡中的旧宽度，
-       放大倒计时字号后三角形与悬浮框会永久错位。
-       时长控制在换课滑动的可感知范围内：2s 太拖沓，切换课程后气泡长时间滞后于高亮格 */
-    transition: left .34s cubic-bezier(.22,.61,.36,1), top .34s cubic-bezier(.22,.61,.36,1);
+    /* 位移由渲染层逐帧生成关键帧驱动（见 index.html 的 animateDropletTo），
+       这里不再用 CSS transition：固定缓动做不出“蓄力—拉长—过冲—回弹”的水滴手感。
+       形变原点取底部中线（三角形尖端），拉伸/压扁时仍贴着高亮格 */
+    transform-origin: 50% 100%;
+    will-change: left, top, transform;
+}
+
+/* 布局重建时的“已删除组件”浮层：克隆旧节点在原位淡出，不参与命中 */
+.layoutGhostLayer {
+    position: fixed;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
+    overflow: visible;
 }
 
 /* 布局/字号/行宽变化引起的重定位：本次直接瞬移，不播过渡 */
@@ -505,7 +684,7 @@ body.position-switching .miniCountdown {
     height: 0;
     border-style: solid;
     border-width: 0 var(--triangle-size) var(--triangle-size);
-    border-color: transparent transparent var(--bg-base);
+    border-color: transparent transparent var(--bg-triangle);
     position: relative;
     left: 50%;
     transform: translateX(-50%);
@@ -518,6 +697,9 @@ body.position-switching .miniCountdown {
     border-radius: var(--global-border-radius);
     padding: var(--countdown-bg-padding);
     font-size: var(--countdown-font-size);
+    box-shadow: inset 0 0 0 1px var(--card-highlight), var(--card-shadow);
+    -webkit-backdrop-filter: var(--card-backdrop);
+    backdrop-filter: var(--card-backdrop);
     transition: background-color .18s ease, border-radius .18s ease;
 }
 
@@ -540,7 +722,7 @@ body.position-switching .miniCountdown {
     margin-top: 4px;
     height: 4px;
     border-radius: 2px;
-    background: rgba(128, 128, 128, 0.25);
+    background: var(--progress-track);
     overflow: hidden;
 }
 
@@ -549,7 +731,7 @@ body.position-switching .miniCountdown {
     height: 100%;
     width: 0;
     border-radius: 2px;
-    background: var(--col-current);
+    background: var(--col-accent-bar, var(--col-current));
     transition: width 0.3s linear;
 }
 
@@ -557,7 +739,7 @@ body.position-switching .miniCountdown {
 .miniProgress {
     height: 3px;
     border-radius: 2px;
-    background: rgba(128, 128, 128, 0.25);
+    background: var(--progress-track);
     overflow: hidden;
     margin-top: 3px;
 }
@@ -567,7 +749,7 @@ body.position-switching .miniCountdown {
     height: 100%;
     width: 0;
     border-radius: 2px;
-    background: var(--col-current);
+    background: var(--col-accent-bar, var(--col-current));
     transition: width 0.3s linear;
 }
 
