@@ -998,6 +998,8 @@ function ConfigEditorApp() {
         <DialogSurface
           className={styles.dialogSurface}
           onKeyDown={(event) => {
+            // 中文输入法组合期间的回车/ESC 是候选词上屏/取消，不能当成弹窗确认/关闭
+            if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
             if (event.key === 'Escape') {
               event.preventDefault();
               closeNameModal();
@@ -1039,6 +1041,8 @@ function ConfigEditorApp() {
         <DialogSurface
           className={styles.dialogSurface}
           onKeyDown={(event) => {
+            // 中文输入法组合期间的回车/ESC 是候选词上屏/取消，不能当成弹窗确认/关闭
+            if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
             if (event.key === 'Escape') {
               event.preventDefault();
               setFileModal(null);
