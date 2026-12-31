@@ -6,54 +6,46 @@
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; }
-    /* 全屏提醒 = 普通课表条遮罩之外，额外叠加的一层渐隐光效。
-       窗口本身点击穿透（主进程 setIgnoreMouseEvents），不承载文字、不阻挡操作。
-       光效固定播放 1 秒，与提醒时长无关：
-       前 0.3 秒从提醒发出位置向全屏扩散并渐显，后 0.7 秒渐隐消失。 */
+    /* 全屏提醒光效（参考 ClassIsland 的 RippleEffect）：
+       从课表条中心扩散一个实心强调色圆盘，0.6s 内扩张到覆盖最远屏幕角，
+       同时透明度由 1 渐隐到 0，0.75s 后结束；窗口本身点击穿透，不承载文字。 */
     #fsGlow {
       position: fixed;
       inset: 0;
       pointer-events: none;
-      /* 光效扩散原点（主进程换算后的屏幕 DIP 坐标），默认顶部中央 */
+      /* 扩散原点（主进程换算后的屏幕 DIP 坐标），默认顶部中央 */
       --origin-x: 50%;
       --origin-y: 8%;
+      --ripple-size: 200vmax;
     }
-    /* 以原点为中心的圆形光浪，尺寸足以铺满屏幕最远角 */
-    #fsGlow .glow-wave {
+    #fsGlow .ripple {
       position: absolute;
       left: var(--origin-x);
       top: var(--origin-y);
-      width: 180vmax;
-      height: 180vmax;
+      width: var(--ripple-size);
+      height: var(--ripple-size);
       border-radius: 50%;
-      background: radial-gradient(
-        circle at 50% 50%,
-        var(--reminder-glow-color, rgba(0, 200, 0, 0.85)) 0%,
-        var(--reminder-glow-color, rgba(0, 200, 0, 0.85)) 18%,
-        transparent 62%
-      );
-      mix-blend-mode: screen;
+      background: var(--reminder-glow-color, rgba(0, 200, 0, 0.85));
       opacity: 0;
+      transform: translate(-50%, -50%) scale(0);
       will-change: transform, opacity;
     }
-    /* 0%→30%（0.3s）：从小圆扩散到全屏并渐显到最亮；
-       30%→100%（0.7s）：保持全屏、渐隐到 0 */
-    #fsGlow.active .glow-wave {
-      animation: glow-spread 1s ease-out forwards;
+    /* 0→80%（0.6s）：圆盘从原点扩张到全屏（ease-in），同时透明度 1→0；
+       80%→100%：保持全透明到 0.75s，与 ClassIsland 的 750ms 效果时长一致 */
+    #fsGlow.active .ripple {
+      animation: ripple-spread 750ms cubic-bezier(0.11, 0, 0.5, 0) forwards;
     }
-    @keyframes glow-spread {
+    @keyframes ripple-spread {
       0% {
-        transform: translate(-50%, -50%) scale(0.02);
+        transform: translate(-50%, -50%) scale(0);
+        opacity: 1;
+      }
+      80% {
+        transform: translate(-50%, -50%) scale(1);
         opacity: 0;
       }
-      30% {
-        transform: translate(-50%, -50%) scale(1);
-        opacity: 0.8;
-        /* 后 0.7 秒匀速渐隐到 0 */
-        animation-timing-function: linear;
-      }
       100% {
-        transform: translate(-50%, -50%) scale(1.06);
+        transform: translate(-50%, -50%) scale(1);
         opacity: 0;
       }
     }
@@ -61,13 +53,28 @@
 </head>
 <body>
   <div id="fsGlow">
-    <div class="glow-wave"></div>
+    <div class="ripple"></div>
   </div>
   <script>
     const { ipcRenderer } = require('electron');
     const glow = document.getElementById('fsGlow');
-    const wave = glow.querySelector('.glow-wave');
+    const ripple = glow.querySelector('.ripple');
     let finished = true;
+
+    // 圆盘半径取原点到屏幕四角的最远距离，保证扩张结束时覆盖整个屏幕
+    function updateRippleSize(originX, originY) {
+      const width = window.innerWidth;
+      const height = window.innerHeight;
+      const cx = Number.isFinite(originX) ? originX : width / 2;
+      const cy = Number.isFinite(originY) ? originY : height * 0.08;
+      const radius = Math.ceil(Math.max(
+        Math.hypot(cx, cy),
+        Math.hypot(width - cx, cy),
+        Math.hypot(cx, height - cy),
+        Math.hypot(width - cx, height - cy)
+      ));
+      glow.style.setProperty('--ripple-size', `${radius * 2 + 40}px`);
+    }
 
     function show(data) {
       data = data || {};
@@ -75,12 +82,15 @@
       if (color) glow.style.setProperty('--reminder-glow-color', color);
       else glow.style.removeProperty('--reminder-glow-color');
       // 扩散原点（由主进程换算为光效窗内 DIP 坐标）
-      if (Number.isFinite(Number(data.originX)) && Number.isFinite(Number(data.originY))) {
-        glow.style.setProperty('--origin-x', `${Math.round(Number(data.originX))}px`);
-        glow.style.setProperty('--origin-y', `${Math.round(Number(data.originY))}px`);
+      const originX = Number(data.originX);
+      const originY = Number(data.originY);
+      if (Number.isFinite(originX) && Number.isFinite(originY)) {
+        glow.style.setProperty('--origin-x', `${Math.round(originX)}px`);
+        glow.style.setProperty('--origin-y', `${Math.round(originY)}px`);
       }
-      // 取消可能存在的提前淡出动画并重启 1 秒扩散
-      wave.getAnimations().forEach((a) => a.cancel());
+      updateRippleSize(originX, originY);
+      // 取消可能存在的提前淡出动画并重启扩散
+      ripple.getAnimations().forEach((animation) => animation.cancel());
       glow.classList.remove('active', 'closing');
       void glow.offsetWidth;
       glow.classList.add('active');
@@ -91,18 +101,15 @@
     function fadeOut() {
       if (finished || glow.classList.contains('closing')) return;
       glow.classList.add('closing');
-      const cs = getComputedStyle(wave);
-      wave.animate(
-        {
-          opacity: [cs.opacity || 0, 0],
-          transform: [cs.transform || 'translate(-50%,-50%) scale(1)', cs.transform || 'translate(-50%,-50%) scale(1)']
-        },
+      const style = getComputedStyle(ripple);
+      ripple.animate(
+        { opacity: [style.opacity || 0, 0] },
         { duration: 250, easing: 'ease-out', fill: 'forwards' }
       );
     }
 
-    wave.addEventListener('animationend', (e) => {
-      if (e.animationName === 'glow-spread') finished = true;
+    ripple.addEventListener('animationend', (event) => {
+      if (event.animationName === 'ripple-spread') finished = true;
     });
 
     ipcRenderer.on('reminder-data', (e, data) => show(data));

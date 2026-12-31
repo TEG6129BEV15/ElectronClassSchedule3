@@ -41,7 +41,12 @@
   </div>
   <div class="miniCountdown" id="miniCountdown">00:00</div>
   <div class="reminderMask notIgnoreClick" id="reminderMask">
-    <div class="reminderText" id="reminderText"></div>
+    <div class="reminderMaskBands" id="reminderMaskBands" aria-hidden="true">
+      <canvas id="reminderMaskCanvas"></canvas>
+    </div>
+    <div class="reminderMaskContent" id="reminderMaskContent">
+      <div class="reminderText" id="reminderText"></div>
+    </div>
   </div>
 
 </body>
@@ -2689,12 +2694,27 @@
     }
   }
 
-  // ===== 提醒遮罩 =====
+  // ===== 提醒遮罩（参考 ClassIsland：五段斜切展开 + 文字延迟淡入） =====
   const reminderMask = document.getElementById('reminderMask');
+  const reminderMaskCanvas = document.getElementById('reminderMaskCanvas');
+  const reminderMaskContent = document.getElementById('reminderMaskContent');
   const reminderText = document.getElementById('reminderText');
+  const reminderMaskCtx = reminderMaskCanvas ? reminderMaskCanvas.getContext('2d') : null;
   let reminderHideTimer = null;
   let reminderSyncRaf = 0;
+  let reminderBandRaf = 0;
+  let reminderBandProgress = [0, 0, 0, 0, 0];
+  let reminderMaskFill = '#000';
   let lastReminderGeom = '';
+  let reminderContentAnims = [];
+
+  // 与 ClassIsland SlantedMaskControl 一致：五段宽度 10/20/40/20/10%，开/关时两端与中间交错
+  const REMINDER_BAND_WEIGHTS = [0.1, 0.2, 0.4, 0.2, 0.1];
+  const REMINDER_BAND_OPEN_DELAY = [0, 90, 120, 90, 0];
+  const REMINDER_BAND_CLOSE_DELAY = [120, 90, 0, 90, 120];
+  const REMINDER_BAND_DURATION = 360;
+  const REMINDER_OPEN_EASING = 'cubic-bezier(0.25, 1, 0.5, 1)';
+  const REMINDER_CLOSE_EASING = 'cubic-bezier(0.5, 0, 0.75, 0)';
 
   // ===== 次级提醒 =====
   // 次级提醒元素位于 .scheduleComponent 内，而 renderComponentLayout 会重建课表组件，
@@ -2703,6 +2723,168 @@
   let secondaryRaf = 0;
   let secondaryStartAt = 0;
   let secondaryDuration = 0;
+
+  function cancelReminderAnimations() {
+    cancelAnimationFrame(reminderBandRaf);
+    reminderBandRaf = 0;
+    reminderContentAnims.forEach((anim) => { try { anim.cancel(); } catch (error) { /* 忽略 */ } });
+    reminderContentAnims = [];
+  }
+
+  // 遮罩用不透明强调色（ClassIsland 的 AccentFill 效果），避免半透明叠色在斜切接缝处发暗
+  function reminderOpaqueColor(color) {
+    const parsed = parseReminderColor(color);
+    if (!parsed) return '';
+    const [r, g, b] = parsed.rgb.map((value) => Math.max(0, Math.min(255, Math.round(value))));
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+
+  // 解析 #rgb / #rrggbb / rgb() / rgba()，用于估算遮罩上文字的可读性
+  function parseReminderColor(value) {
+    const text = String(value || '').trim();
+    const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text);
+    if (hex) {
+      const raw = hex[1].length === 3
+        ? hex[1].split('').map((c) => c + c).join('')
+        : hex[1];
+      return {
+        rgb: [0, 2, 4].map((i) => parseInt(raw.slice(i, i + 2), 16)),
+        alpha: 1,
+      };
+    }
+    const match = /^rgba?\(([^)]+)\)$/i.exec(text);
+    if (match) {
+      const parts = match[1].split(',').map((part) => part.trim());
+      return {
+        rgb: parts.slice(0, 3).map((part) => Number(part) || 0),
+        alpha: parts[3] === undefined ? 1 : Math.max(0, Math.min(1, Number(parts[3]))),
+      };
+    }
+    return null;
+  }
+
+  // 深色模式沿用 ClassIsland 的白字；浅色模式按遮罩叠在浅色卡片上的实际亮度选深/浅字
+  function reminderTextColorFor(color) {
+    if (document.documentElement.dataset.theme !== 'light') return '#FFFFFF';
+    const parsed = parseReminderColor(color);
+    if (!parsed) return '#FFFFFF';
+    const base = [247, 249, 247];
+    const rgb = parsed.rgb.map((channel, index) => (
+      channel * parsed.alpha + base[index] * (1 - parsed.alpha)
+    ));
+    const channel = (value) => {
+      const c = Math.max(0, Math.min(255, value)) / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const luminance = 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+    // 只有明显偏亮的底色才改用深色字；Win11 蓝等深色强调色仍保持白字
+    return luminance > 0.3 ? '#141414' : '#FFFFFF';
+  }
+
+  // 画布按 DPR 放大，避免斜切边缘发虚；尺寸随课表条同步
+  function resizeReminderCanvas() {
+    if (!reminderMaskCanvas) return;
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const width = reminderMask.clientWidth;
+    const height = reminderMask.clientHeight;
+    if (!width || !height) return;
+    const pixelWidth = Math.round(width * dpr);
+    const pixelHeight = Math.round(height * dpr);
+    if (reminderMaskCanvas.width !== pixelWidth) reminderMaskCanvas.width = pixelWidth;
+    if (reminderMaskCanvas.height !== pixelHeight) reminderMaskCanvas.height = pixelHeight;
+    reminderMaskCanvas.style.width = `${width}px`;
+    reminderMaskCanvas.style.height = `${height}px`;
+    if (reminderMaskCtx) reminderMaskCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  // 与 ClassIsland 的 SlantedMaskControl 相同的几何：五段平行四边形，宽度按进度收缩/展开
+  function drawReminderBands(progress) {
+    if (!reminderMaskCtx) return;
+    const width = reminderMask.clientWidth;
+    const height = reminderMask.clientHeight;
+    if (!width || !height) return;
+    resizeReminderCanvas();
+    const ctx = reminderMaskCtx;
+    // 斜切横向偏移 = tan(30°)·高；右侧竖排时遮罩很高，限制在半个宽度内避免过度倾斜
+    const slant = Math.min(height / Math.sqrt(3), width * 0.6);
+    const totalWidth = width + slant;
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = reminderMaskFill;
+    // 五段作为一个 path 一次 fill：相邻斜边共享边缘只光栅化一次，不会出现深色接缝
+    ctx.beginPath();
+    let cursor = 0;
+    for (let index = 0; index < REMINDER_BAND_WEIGHTS.length; index += 1) {
+      const slotWidth = totalWidth * REMINDER_BAND_WEIGHTS[index];
+      const center = cursor + slotWidth / 2;
+      const currentWidth = slotWidth * progress[index];
+      cursor += slotWidth;
+      if (currentWidth < 0.05) continue;
+      const half = currentWidth / 2;
+      ctx.moveTo(center - half, 0);
+      ctx.lineTo(center + half, 0);
+      ctx.lineTo(center + half - slant, height);
+      ctx.lineTo(center - half - slant, height);
+      ctx.closePath();
+    }
+    ctx.fill();
+  }
+
+  const easeOutQuart = (t) => 1 - Math.pow(1 - t, 4);
+  const easeInQuad = (t) => t * t;
+
+  // open：各段从 0 涨到 1；close：各段从 1 收回到 0（中间段先行，两端后收）
+  function animateReminderBands(open) {
+    cancelAnimationFrame(reminderBandRaf);
+    const delays = open ? REMINDER_BAND_OPEN_DELAY : REMINDER_BAND_CLOSE_DELAY;
+    const startAt = performance.now();
+    reminderBandProgress = open ? [0, 0, 0, 0, 0] : [1, 1, 1, 1, 1];
+    drawReminderBands(reminderBandProgress);
+    const frame = (now) => {
+      const elapsed = now - startAt;
+      let done = true;
+      reminderBandProgress = delays.map((delay) => {
+        const t = Math.max(0, Math.min(1, (elapsed - delay) / REMINDER_BAND_DURATION));
+        if (t < 1) done = false;
+        return open ? easeOutQuart(t) : 1 - easeInQuad(t);
+      });
+      drawReminderBands(reminderBandProgress);
+      reminderBandRaf = done ? 0 : requestAnimationFrame(frame);
+    };
+    reminderBandRaf = requestAnimationFrame(frame);
+  }
+
+  function playReminderContentOpen() {
+    // 文字比色块晚 0.26s 出现：透明度 0.25s 淡入，同时从 1.1 倍缩回 1 倍（0.75s）
+    reminderContentAnims = [
+      reminderMaskContent.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: 250,
+        delay: 260,
+        easing: REMINDER_OPEN_EASING,
+        fill: 'both',
+      }),
+      reminderMaskContent.animate([{ transform: 'scale(1.1)' }, { transform: 'scale(1)' }], {
+        duration: 750,
+        delay: 260,
+        easing: REMINDER_OPEN_EASING,
+        fill: 'both',
+      }),
+    ];
+  }
+
+  function playReminderContentClose() {
+    reminderContentAnims = [
+      reminderMaskContent.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: 200,
+        easing: 'ease-out',
+        fill: 'both',
+      }),
+      reminderMaskContent.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.1)' }], {
+        duration: 200,
+        easing: REMINDER_CLOSE_EASING,
+        fill: 'both',
+      }),
+    ];
+  }
 
   // 上课/下课瞬间课表条会重建（展开格切换、0.45s 入场动画），宽高和位置
   // 都在变。只在触发瞬间测量一次会让遮罩停留在旧几何上（出现明显错位），
@@ -2718,9 +2900,8 @@
       reminderMask.style.top = `${rect.top}px`;
       reminderMask.style.width = `${rect.width}px`;
       reminderMask.style.height = `${rect.height}px`;
-      reminderMask.style.setProperty('--reminder-x', `${rect.width / 2}px`);
-      reminderMask.style.setProperty('--reminder-y', `${rect.height / 2}px`);
-      reminderMask.style.setProperty('--reminder-r', `${Math.ceil(Math.hypot(rect.width, rect.height) / 2) + 2}px`);
+      resizeReminderCanvas();
+      drawReminderBands(reminderBandProgress);
     }
     if (reminderMask.classList.contains('active')) {
       reminderSyncRaf = requestAnimationFrame(syncReminderMaskGeometry);
@@ -2734,18 +2915,24 @@
     // 清除可能残留的滚动状态
     reminderText.classList.remove('scroll-h', 'scroll-v');
     reminderText.style.animationDuration = '';
+    const color = String(payload.color || defaultReminderColor()).trim();
+    const maskFill = reminderOpaqueColor(color) || color;
+    if (maskFill) reminderMask.style.setProperty('--reminder-bg-color', maskFill);
+    else reminderMask.style.removeProperty('--reminder-bg-color');
+    reminderMaskFill = maskFill || '#000';
+    reminderMask.style.setProperty('--reminder-text-color', reminderTextColorFor(maskFill || color));
+    clearTimeout(reminderHideTimer);
+    cancelAnimationFrame(reminderSyncRaf);
+    cancelReminderAnimations();
+    reminderMask.classList.remove('closing', 'shown');
+    reminderMask.classList.add('active');
     lastReminderGeom = '';
     syncReminderMaskGeometry();
-    const color = String(payload.color || defaultReminderColor()).trim();
-    if (color) reminderMask.style.setProperty('--reminder-bg-color', color);
-    else reminderMask.style.removeProperty('--reminder-bg-color');
-    clearTimeout(reminderHideTimer);
-    reminderMask.classList.remove('closing');
-    reminderMask.classList.add('active');
-    cancelAnimationFrame(reminderSyncRaf);
-    reminderSyncRaf = requestAnimationFrame(syncReminderMaskGeometry);
     void reminderMask.offsetWidth;
     reminderMask.classList.add('shown');
+    reminderSyncRaf = requestAnimationFrame(syncReminderMaskGeometry);
+    animateReminderBands(true);
+    playReminderContentOpen();
 
     // 文字过长时启用滚动：横排从右至左，竖排从下至上；
     // 滚动未结束前不关闭提醒（即使设置的时长很短）。
@@ -2779,17 +2966,21 @@
     reminderHideTimer = null;
     if (!reminderMask.classList.contains('active') || reminderMask.classList.contains('closing')) return;
     // 仅手动关闭（点击/外部隐藏）时通知光效提前淡出；到时自动关闭不打断光效，
-    // 保证光效无论提醒时长多短都完整播放 1 秒（由主进程定时隐藏）
+    // 保证光效无论提醒时长多短都完整播放（由主进程定时隐藏）
     if (manual) ipcRenderer.send('reminder-fullscreen-close');
     reminderMask.classList.add('closing');
-    // 次级提醒在强提醒开始时已同步启动并独立倒计时，强提醒关闭（手动或自动）均不影响它
+    animateReminderBands(false);
+    playReminderContentClose();
+    // 关闭动画：中间段先收、两端后收，共 0.12+0.36=0.48s
     setTimeout(() => {
       reminderMask.classList.remove('active', 'shown', 'closing');
+      cancelReminderAnimations();
       cancelAnimationFrame(reminderSyncRaf);
       lastReminderGeom = '';
+      reminderText.classList.remove('scroll-h', 'scroll-v');
       // 恢复主窗口默认的“空白穿透”态，后续由 forwarded mousemove 重新切换
       ipcRenderer.send('setIgnore', true);
-    }, 1100);
+    }, 520);
   }
 
   // ===== 次级提醒逻辑 =====
@@ -2801,31 +2992,20 @@
     const secondaryReminderBarFill = document.getElementById('secondaryReminderBarFill');
     if (!secondaryReminder || !secondaryReminderText || !secondaryReminderBarFill) return;
     secondaryReminderText.textContent = info.text || '';
-    // 倒计时层使用与强提醒相同的颜色但降低透明度（约 55%），与右侧组件形成过渡；
-    // 横排：左缘固定、右边界从右至左收缩；竖排（右侧竖排）：下缘固定、上边界从下至上收缩
-    const isRightMode = document.documentElement.dataset.position === 'right';
-    const baseColor = info.color || 'rgba(0, 0, 0, 0.85)';
-    const semiColor = baseColor.startsWith('#')
-      ? baseColor // 十六进制颜色直接用作条色
-      : baseColor.replace(/rgba?\(([^)]+)\)/, (match, inner) => {
-          const parts = inner.split(',').map((s) => s.trim());
-          const r = parts[0], g = parts[1], b = parts[2], a = parts[3];
-          return `rgba(${r}, ${g}, ${b}, ${a ? Math.min(0.55, parseFloat(a)) : 0.55})`;
-        });
-    secondaryReminder.style.setProperty('--secondary-reminder-bar-color', semiColor);
+    // 参考 ClassIsland 的 Overlay：课表条保持原底色，仅在底边显示一条强调色进度线，
+    // 剩余时间从右向左收缩（scaleX 1→0），竖排模式同样保留横向底边进度线
+    const barColor = info.color || 'rgba(0, 0, 0, 0.85)';
+    secondaryReminder.style.setProperty('--secondary-reminder-bar-color', barColor);
     secondaryReminder.classList.add('active');
     secondaryDuration = Math.max(1000, info.duration || 3000);
     secondaryStartAt = performance.now();
     secondaryReminderBarFill.style.transition = 'none';
-    secondaryReminderBarFill.style.transform = isRightMode ? 'scaleY(1)' : 'scaleX(1)';
+    secondaryReminderBarFill.style.transform = 'scaleX(1)';
     void secondaryReminderBarFill.offsetWidth;
-    // 逐帧更新倒计时遮罩：横排从右至左（scaleX 1→0），竖排从下至上（scaleY 1→0）
     const tickBar = (now) => {
       const elapsed = now - secondaryStartAt;
       const progress = Math.min(1, elapsed / secondaryDuration);
-      secondaryReminderBarFill.style.transform = isRightMode
-        ? `scaleY(${1 - progress})`
-        : `scaleX(${1 - progress})`;
+      secondaryReminderBarFill.style.transform = `scaleX(${1 - progress})`;
       if (progress < 1) {
         secondaryRaf = requestAnimationFrame(tickBar);
       } else {
@@ -2841,7 +3021,7 @@
     const secondaryReminder = document.getElementById('secondaryReminder');
     const secondaryReminderBarFill = document.getElementById('secondaryReminderBarFill');
     if (secondaryReminder) secondaryReminder.classList.remove('active');
-    // 清除内联 transform，由 CSS 按横排(scaleX)/竖排(scaleY)恢复满格
+    // 清除内联 transform，由 CSS 恢复满格
     if (secondaryReminderBarFill) secondaryReminderBarFill.style.transform = '';
   }
 
