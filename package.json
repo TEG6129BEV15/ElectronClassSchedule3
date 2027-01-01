@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "build:renderer": "node scripts/build-renderer.mjs",
-    "build": "npm run build:renderer && electron-packager . eSchedule --platform=win32 --arch=x64 --out=./out --app-version=3.0.0.1 --overwrite --icon=image/icon.ico --ignore=\"^/js/settings\\.js$\" --ignore=\"^/js/scheduleConfig(/|$)\""
+    "build": "npm run build:renderer && electron-packager . eSchedule --platform=win32 --arch=x64 --out=./out --app-version=3.0.1 --overwrite --icon=image/icon.ico --ignore=\"^/js/settings\\.js$\" --ignore=\"^/js/scheduleConfig(/|$)\""
   },
   "devDependencies": {
     "@electron/rebuild": "^4.0.12",

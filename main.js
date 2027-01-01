@@ -4242,9 +4242,9 @@ ipcMain.handle('list-theme-packs', async () => readThemePacks())
 ipcMain.handle('get-active-theme-pack', async () => getActiveThemePack())
 
 // ===== 软件更新 / 关于 =====
-// 应用版本号（四段式，与发布 tag 一致）。统一在此维护，供“关于”页与“软件更新”页读取，
+// 应用版本号（与发布 tag 一致）。统一在此维护，供“关于”页与“软件更新”页读取，
 // 不依赖 package.json / electron-packager 的版本字段，保证开发版与打包版显示一致。
-const APP_VERSION = '3.0.0.1';
+const APP_VERSION = '3.0.1';
 const UPDATE_REPO = 'TEG6129BEV15/ElectronClassSchedule3';
 const UPDATE_PAGE_URL = `https://github.com/${UPDATE_REPO}/releases/latest`;
 const UPDATE_API_URL = `https://api.github.com/repos/${UPDATE_REPO}/releases/tags/latest`;
