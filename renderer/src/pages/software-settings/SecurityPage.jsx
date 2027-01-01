@@ -127,6 +127,11 @@ export default function SecurityPage({ onStatus, settingsRef }) {
             {enabled ? '已启用' : '未启用'}
           </Badge>
         </div>
+        <p className={styles.fieldHelp}>
+          {enabled
+            ? '已启用：打开设置页、课表配置编辑器需要验证密码，受保护的托盘操作与程序文件同样被锁定。'
+            : '未启用：任何人都可以打开设置与课表配置，程序文件也可以被直接删除或改名。'}
+        </p>
         {status && status.encryptionAvailable === false && (
           <p className={mergeClasses(styles.fieldHelp, styles.securityWarning)}>当前系统不支持安全存储（safeStorage 不可用），无法启用密码保护。</p>
         )}

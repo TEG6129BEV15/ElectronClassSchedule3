@@ -71,6 +71,18 @@ ipcRenderer.on('tray-menu-data', (event, data) => {
     render(data.items);
 });
 
+// 材质底图：主进程截取菜单背后的屏幕内容并裁好，这里只负责挂上去淡入
+ipcRenderer.on('popup-backdrop', (event, dataUrl) => {
+    if (!dataUrl) {
+        // 新一次弹出前先复位，避免闪一下上一次的背景
+        document.body.classList.remove('has-backdrop');
+        document.documentElement.style.removeProperty('--popup-backdrop');
+        return;
+    }
+    document.documentElement.style.setProperty('--popup-backdrop', `url("${dataUrl}")`);
+    document.body.classList.add('has-backdrop');
+});
+
 window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') ipcRenderer.send('tray-menu-close');
 });

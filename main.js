@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, screen, Tray, nativeImage, shell, powerMonitor, nativeTheme, net, safeStorage, systemPreferences } = require('electron')
+const { app, BrowserWindow, Menu, ipcMain, dialog, screen, Tray, nativeImage, shell, powerMonitor, nativeTheme, net, safeStorage, systemPreferences, desktopCapturer } = require('electron')
 const path = require('path');
 const fs = require('fs')
 const os = require('os')
@@ -133,6 +133,63 @@ function getWindowsBuild() {
 const dwmBackdropSupported = acrylicAvailable
     && !!micaElectron.IS_WINDOWS_11
     && getWindowsBuild() >= 22621;
+// ===== 弹层材质底图（托盘右键菜单 / 密码验证窗）=====
+// 这两个弹层要的是 Win11 亚克力那种“背后内容被模糊”的材质。但系统材质（Mica/Acrylic）
+// 在这类窗口上实测只渲染成一块纯灰：既不采样壁纸，也不模糊下层内容，看着还不如半透明；
+// 渲染层的 backdrop-filter 又拿不到窗口后面的桌面。因此自己实现亚克力的做法：
+// 弹层显示前先截一张背后的屏幕，交给页面做高斯模糊当作材质底（此时弹层还没出现，
+// 不会把弹层自己拍进去）。截图失败时页面回退成原来的半透明表面，不影响使用。
+const POPUP_BACKDROP_PAD = 64;   // 截图比弹层每边多裁一圈，模糊时才不会有边缘发虚
+const POPUP_BACKDROP_SCALE = 0.4; // 反正要模糊，低分辨率截图足够，枚举与传输都更快
+
+// 截一张整屏低分辨率图（返回 Promise<NativeImage|null>）
+function capturePopupSource(display) {
+    return desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: {
+            width: Math.max(1, Math.round(display.size.width * POPUP_BACKDROP_SCALE)),
+            height: Math.max(1, Math.round(display.size.height * POPUP_BACKDROP_SCALE)),
+        },
+    }).then((sources) => {
+        const source = sources.find((item) => String(item.display_id) === String(display.id)) || sources[0];
+        if (!source || !source.thumbnail || source.thumbnail.isEmpty()) return null;
+        return source.thumbnail;
+    }).catch(() => null);
+}
+
+// 从整屏截图里裁出弹层背后的区域（屏幕坐标 → 缩略图坐标）
+function cropPopupBackdrop(source, display, bounds) {
+    try {
+        const shot = source.getSize();
+        const k = shot.width / display.size.width;
+        const pad = POPUP_BACKDROP_PAD;
+        const x = Math.round((bounds.x - display.bounds.x - pad) * k);
+        const y = Math.round((bounds.y - display.bounds.y - pad) * k);
+        const left = Math.max(0, Math.min(x, shot.width - 1));
+        const top = Math.max(0, Math.min(y, shot.height - 1));
+        const rect = {
+            x: left,
+            y: top,
+            width: Math.max(1, Math.min(shot.width - left, Math.round((bounds.width + pad * 2) * k))),
+            height: Math.max(1, Math.min(shot.height - top, Math.round((bounds.height + pad * 2) * k))),
+        };
+        return source.crop(rect).toDataURL();
+    } catch (error) {
+        return null;
+    }
+}
+
+// 截图就绪后裁切并下发；页面收到后淡入材质底
+function sendPopupBackdrop(winObj, backdrop, bounds) {
+    if (!winObj || winObj.isDestroyed() || !backdrop) return;
+    Promise.resolve(backdrop.source).then((source) => {
+        if (!source || winObj.isDestroyed() || winObj.webContents.isDestroyed()) return;
+        const dataUrl = cropPopupBackdrop(source, backdrop.display, bounds);
+        if (!dataUrl || winObj.isDestroyed() || winObj.webContents.isDestroyed()) return;
+        winObj.webContents.send('popup-backdrop', dataUrl);
+    }).catch(() => { });
+}
+
 // user32 亚克力的主题色 tint（ABGR 由 mica-electron 内部组装，这里传 HTML 色 + 透明度）
 const USER32_ACRYLIC_TINT = {
     dark: { color: '#202020', alpha: 0.7 },
@@ -1323,6 +1380,9 @@ function promptSecurityPassword(reason, options) {
         if (mainWin) mainWin.setAlwaysOnTop(false);
         // 用局部变量持有本次验证窗：旧窗的 closed 回调不能清空新窗的引用，
         // 否则连续验证时新窗会失去引用、无法被关闭，停在“验证中…”并挡住后面的窗口
+        // 材质底图：验证窗还没显示就先截图（不会拍到验证窗自己），显示后再裁切下发
+        const promptDisplay = screen.getPrimaryDisplay();
+        const promptBackdrop = { display: promptDisplay, source: capturePopupSource(promptDisplay) };
         const promptWin = new BrowserWindow({
             width: 380,
             height: 250,
@@ -1349,9 +1409,16 @@ function promptSecurityPassword(reason, options) {
         securityPromptWin = promptWin;
         promptWin.setAlwaysOnTop(true, 'screen-saver');
         guardRepaint(promptWin);
-        promptWin.loadFile('security-prompt.html', { query: { reason: String(reason || ''), themeMode: readThemeMode() } });
+        promptWin.loadFile('security-prompt.html', {
+            query: {
+                reason: String(reason || ''),
+                themeMode: readThemeMode(),
+            },
+        });
         promptWin.once('ready-to-show', () => {
-            if (!promptWin.isDestroyed()) promptWin.show();
+            if (promptWin.isDestroyed()) return;
+            promptWin.show();
+            sendPopupBackdrop(promptWin, promptBackdrop, promptWin.getBounds());
         });
         promptWin.on('closed', () => {
             if (securityPromptWin === promptWin) securityPromptWin = null;
@@ -1817,6 +1884,11 @@ ipcMain.handle('security-modules-set', async (event, payload) => {
 })
 
 // 主窗口位置模式：top（顶部居中，默认）/ top-right（顶部靠右）/ right（右侧竖排）
+// 窗口位置模式：顶部三档 / 底部三档（全宽）与左右两档（竖排贴边垂直居中）
+const POSITION_MODES = ['top', 'top-left', 'top-right', 'bottom', 'bottom-left', 'bottom-right', 'left', 'right'];
+function normalizePositionMode(mode) {
+    return POSITION_MODES.includes(mode) ? mode : 'top';
+}
 function readWindowPositionMode() {
     try {
         const settingsPath = path.join(__dirname, 'js', 'settings.js');
@@ -1824,30 +1896,35 @@ function readWindowPositionMode() {
         const reader = new Function(`${code}; return { _settings, settings };`);
         const result = reader();
         const loaded = result && (result._settings || result.settings);
-        const mode = loaded && loaded.window_position;
-        return (mode === 'top-right' || mode === 'right') ? mode : 'top';
+        return normalizePositionMode(loaded && loaded.window_position);
     } catch (error) {
         return 'top';
     }
 }
 
 // 按位置模式计算主窗口 bounds。
-// top / top-right：全宽置顶（top-right 的右对齐由渲染层 CSS 实现，窗口仍全宽）；
-// right：按内容尺寸贴屏幕右侧并垂直居中。
+// 顶部/底部六档：全宽，窗口贴屏幕顶或底（左右对齐由渲染层 CSS 实现）；
+// 左/右：按内容尺寸贴屏幕左/右侧并垂直居中。
 function getMainWindowBounds(mode, contentSize) {
     const workArea = screen.getPrimaryDisplay().workArea;
-    if (mode === 'right') {
+    const normalized = normalizePositionMode(mode);
+    const height = Math.max(40, Math.min(Math.round(Number(contentSize?.height) || 200), workArea.height));
+    if (normalized === 'left' || normalized === 'right') {
         const width = Math.max(80, Math.min(Math.round(Number(contentSize?.width) || 420), workArea.width));
-        const height = Math.max(40, Math.min(Math.round(Number(contentSize?.height) || 200), workArea.height));
         return {
-            x: workArea.x + workArea.width - width,
+            x: normalized === 'left' ? workArea.x : workArea.x + workArea.width - width,
             y: workArea.y + Math.round((workArea.height - height) / 2),
             width,
             height
         };
     }
-    const height = Math.max(40, Math.min(Math.round(Number(contentSize?.height) || 200), workArea.height));
-    return { x: workArea.x, y: workArea.y, width: workArea.width, height };
+    const atBottom = normalized.startsWith('bottom');
+    return {
+        x: workArea.x,
+        y: atBottom ? workArea.y + workArea.height - height : workArea.y,
+        width: workArea.width,
+        height
+    };
 }
 
 // 保存设置/配置后统一走这里 reload：reload 前从磁盘同步最新位置模式，
@@ -2712,6 +2789,8 @@ let trayMenuPendingShow = false;
 let trayMenuAnchor = null;
 // 最近一次实际弹出的时间戳，用于屏蔽 showInactive 瞬间的失焦抖动
 let trayMenuShownAt = 0;
+// 本次弹出的材质底图（截图 Promise + 所在显示器），弹出后按最终位置裁切下发
+let trayMenuBackdrop = null;
 
 const iconUrl = (name) => require('url').pathToFileURL(path.join(__dirname, 'image', name)).href;
 
@@ -2763,6 +2842,8 @@ function sendTrayMenuData() {
 // 仅下发菜单数据（预热刷新），不把窗口标记为“待弹出”
 function pushTrayMenuData() {
     if (!trayMenuWin || trayMenuWin.isDestroyed() || !trayMenuReady) return;
+    // 每次弹出都先清掉上一次的材质底图，等本次截图到了再淡入，免得复用上一屏的画面
+    trayMenuWin.webContents.send('popup-backdrop', null);
     trayMenuWin.webContents.send('tray-menu-data', {
         dark: nativeTheme.shouldUseDarkColors,
         items: buildTrayMenuModel()
@@ -2818,6 +2899,12 @@ function openTrayMenu() {
     }
     // 窗口通常在启动时已预热完成，这里只做数据刷新与弹出
     ensureTrayMenuWindow();
+    // 材质底图：此刻菜单还没显示，先截图（不会把菜单自己拍进去），
+    // 拿到最终位置后再裁切下发，页面收到后淡入模糊底
+    const shotDisplay = tray && !tray.isDestroyed()
+        ? screen.getDisplayMatching(tray.getBounds())
+        : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    trayMenuBackdrop = { display: shotDisplay, source: capturePopupSource(shotDisplay) };
     if (trayMenuReady) {
         sendTrayMenuData();
     }
@@ -2996,6 +3083,11 @@ ipcMain.on('tray-menu-size', (event, size) => {
     trayMenuShownAt = Date.now();
     trayMenuWin.show();
     trayMenuWin.focus();
+    // 按最终位置裁切材质底图并下发（截图早在 openTrayMenu 就开始了，不阻塞弹出）
+    if (trayMenuBackdrop) {
+        sendPopupBackdrop(trayMenuWin, trayMenuBackdrop, { x, y, width: TRAY_MENU_WINDOW_WIDTH, height });
+        trayMenuBackdrop = null;
+    }
     // 临时取消主窗口置顶，让菜单窗口能正常获取焦点
     if (win && !win.isDestroyed()) {
         win.setAlwaysOnTop(false);
@@ -3688,7 +3780,7 @@ ipcMain.on('theme-mode-preview', (event, mode) => {
 
 // 基础设置中选择窗口位置后立即预览（尚未保存到文件）：主窗口即刻重排
 ipcMain.on('window-position-preview', (event, mode) => {
-    const normalized = (mode === 'top-right' || mode === 'right') ? mode : 'top';
+    const normalized = normalizePositionMode(mode);
     if (!win || win.isDestroyed()) return;
     win.__positionMode = normalized;
     // 渲染端完成新模式布局后经 apply-position-bounds 把窗口矩形插值到终态

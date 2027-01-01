@@ -29,13 +29,13 @@
             padding: 0;
         }
 
-        .menu {
+        /* 菜单外壳：负责圆角裁剪（模糊底图必须被裁进圆角里） */
+        .surface {
+            position: relative;
             width: 248px;
-            padding: 6px;
             border-radius: 8px;
             border: 1px solid rgba(0, 0, 0, 0.08);
-            /* 浅色：接近 mica 的半透明菜单面 */
-            background: rgba(249, 249, 249, 0.88);
+            overflow: hidden;
             color: rgba(0, 0, 0, 0.89);
             /* 无透明边距可用，投影会被窗口边界硬裁成一圈灰边，因此只用 1px 描边区分层次 */
             box-shadow: none;
@@ -43,11 +43,53 @@
             animation: menu-pop 0.12s ease-out;
         }
 
-        body.dark .menu {
-            /* 深色 Acrylic 近似：半透明深灰 + Win11 细描边（窗口为透明窗口） */
-            background: rgba(32, 32, 32, 0.72);
+        body.dark .surface {
             border-color: rgba(255, 255, 255, 0.08);
             color: rgba(255, 255, 255, 0.92);
+        }
+
+        /* 着色层：压在模糊底图之上、菜单内容之下。
+           没有材质底图时它就是原来的半透明菜单面 */
+        .tint {
+            position: absolute;
+            inset: 0;
+            z-index: -1;
+            background: rgba(249, 249, 249, 0.88);
+        }
+
+        body.dark .tint {
+            background: rgba(32, 32, 32, 0.72);
+        }
+
+        /* 材质底图：弹层背后的屏幕截图，高斯模糊后当亚克力用（真正的“背后内容被模糊”） */
+        .material {
+            position: absolute;
+            inset: 0;
+            z-index: -2;
+            background-image: var(--popup-backdrop, none);
+            background-size: 100% 100%;
+            filter: blur(26px) saturate(150%);
+            transform: scale(1.15);
+            opacity: 0;
+            transition: opacity 0.2s ease;
+        }
+
+        body.has-backdrop .material {
+            opacity: 1;
+        }
+
+        /* 有材质时表面更通透，模糊才透得出来 */
+        body.has-backdrop .tint {
+            background: rgba(249, 249, 249, 0.58);
+        }
+
+        body.dark.has-backdrop .tint {
+            background: rgba(32, 32, 32, 0.48);
+        }
+
+        .menu {
+            position: relative;
+            padding: 6px;
         }
 
         @keyframes menu-pop {
@@ -176,7 +218,11 @@
 </head>
 
 <body>
-    <div id="menu" class="menu"></div>
+    <div class="surface">
+        <div class="material" aria-hidden="true"></div>
+        <div class="tint" aria-hidden="true"></div>
+        <div id="menu" class="menu"></div>
+    </div>
     <script src="js/themePack.js"></script>
     <script src="tray-menu.js"></script>
     <script>

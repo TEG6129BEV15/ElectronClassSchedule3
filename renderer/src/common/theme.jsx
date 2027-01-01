@@ -118,6 +118,67 @@ const useGlobalStyles = makeStaticStyles({
     color: `${tokens.colorNeutralForegroundDisabled} !important`,
     borderColor: 'transparent !important',
   },
+  // ===== ClassIsland 风格设置行（SettingsCard）=====
+  // 把所有 Fluent Field 重排为“标题在左、控件在右”的行式布局：
+  // 行高 ≥ 52px、行间细分割线、说明位于标题下方，控件右对齐并限宽。
+  '.fui-Field': {
+    display: 'grid !important',
+    gridTemplateColumns: 'minmax(0, 1fr) auto',
+    columnGap: '24px',
+    rowGap: '2px',
+    alignItems: 'center',
+    minHeight: '52px',
+    padding: '8px 12px',
+    borderRadius: '6px',
+    borderBottom: '1px solid var(--app-row-divider, rgba(128, 128, 128, 0.18))',
+  },
+  '.fui-Field:last-child': {
+    borderBottomColor: 'transparent',
+  },
+  '.fui-Field > .fui-Field__label': {
+    gridColumn: '1',
+    gridRow: '1',
+    alignSelf: 'center',
+    margin: 0,
+    padding: 0,
+    fontSize: '14px',
+    lineHeight: '20px',
+    fontWeight: '400',
+  },
+  '.fui-Field > .fui-Field__hint, .fui-Field > .fui-Field__validationMessage': {
+    gridColumn: '1',
+    gridRow: '2',
+    margin: 0,
+    fontSize: '12px',
+    lineHeight: '16px',
+  },
+  '.fui-Field > :not(.fui-Field__label):not(.fui-Field__hint):not(.fui-Field__validationMessage)': {
+    gridColumn: '2',
+    gridRow: '1 / span 2',
+    justifySelf: 'end',
+    alignSelf: 'center',
+    maxWidth: 'min(340px, 46vw)',
+  },
+  // 多行文本这类需要整行宽度的字段保持上下排列
+  '.fui-Field:has(textarea)': {
+    gridTemplateColumns: 'minmax(0, 1fr)',
+  },
+  '.fui-Field:has(textarea) > *': {
+    gridColumn: '1 !important',
+    gridRow: 'auto !important',
+    justifySelf: 'stretch !important',
+    maxWidth: 'none !important',
+  },
+  // 显式标记为整行的字段（同一行内多个控件，如按周轮换校准）
+  '.fui-Field.settingsRowWide': {
+    gridTemplateColumns: 'minmax(0, 1fr)',
+  },
+  '.fui-Field.settingsRowWide > *': {
+    gridColumn: '1 !important',
+    gridRow: 'auto !important',
+    justifySelf: 'stretch !important',
+    maxWidth: 'none !important',
+  },
   // ===== 浅色控件层次 =====
   // 输入框 / 下拉框保持白色，用 #D9DEE5 细描边与卡片区分（深色不追加，保持现有外观）
   'html[data-theme="light"] .fui-Input, html[data-theme="light"] .fui-Dropdown__button, html[data-theme="light"] .fui-Textarea': {

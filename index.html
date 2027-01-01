@@ -359,7 +359,7 @@
       return `<div class="carouselComponent" data-component-slot="carousel" data-component-id="${component.id}">${slides}</div>`;
     }
     if (isPluginComponentType(component.type)) return `<div class="pluginComponent background" data-component-slot="plugin" data-component-id="${component.id}" data-plugin-type="${component.type}"></div>`;
-    return `<div class="rightSidebar sidebar background" data-component-slot="countdown" data-component-id="${component.id}"><span class="sidebarLine"><span class="countdownDays t">000</span><span class="corner">天</span></span><div class="dateProgress"><i></i></div></div>`;
+    return `<div class="rightSidebar sidebar background" data-component-slot="countdown" data-component-id="${component.id}"><span class="sidebarLine countdownLine"><span class="corner countdownPrefix">距离</span><span class="countdownTarget t"></span><span class="corner countdownMid">还有</span><span class="countdownDays t">000</span><span class="corner countdownUnit">天</span></span><div class="dateProgress"><i></i></div></div>`;
   }
 
   // ===== 布局变化动画（FLIP）=====
@@ -507,6 +507,8 @@
     setScheduleClass();
     measureContentSize(settings?.window_position || 'top');
     if (animate) playLayoutMoveAnimation(oldRects);
+    // 布局稳定后重新判定是否超界（首次渲染、组件增删都会走到这里）
+    requestAnimationFrame(() => syncCompactSchedule({ reEvaluate: true }));
   }
 
   // ===== 轮播组件：按各实例 options.interval（秒，默认 5，最小 1）轮换子组件 =====
@@ -654,7 +656,7 @@
     const endedUntil = data.currentHighlight.endedCount ?? data.currentHighlight.index;
     // 右侧竖排模式下行已变为列，没有“下方组件”的概念：
     // 高亮课程/课间始终展开为“全称 + 内联倒计时”，变色规则不变
-    const isRightLayout = document.documentElement.dataset.position === 'right';
+    const isRightLayout = ['right', 'left'].includes(document.documentElement.dataset.position);
     // “课上计时”只控制上课中的倒计时；课间倒计时始终显示
     // “倒计时样式”：顶部居中 / 顶部靠右时可由用户在“软件设置 → 基础设置”中选择
     // “下方悬浮”或“内嵌”；右侧竖排（行即列）与“课表行下方还有组件”时始终内嵌，
@@ -727,7 +729,7 @@
     return classHtml;
   }
 
-  function setScheduleClass() {
+  function setScheduleClass(options = {}) {
     // 每个课表实例独立决定显示当天还是次日课表：
     // always=始终显示次日；afterSchool=放学后切换（默认，兼容旧行为）；never=始终显示当天
     const instances = flattenComponents(getComponentLayout());
@@ -739,7 +741,13 @@
       if (showNextDay && !nextDayData) nextDayData = getNextDayScheduleData();
       const data = showNextDay ? nextDayData : scheduleData;
       // 每个实例独立选择“显示课表”：全部 / 不显示已上完 / 仅当前区间
-      const view = buildScheduleView(data, instance?.options?.visibility || 'all');
+      const baseView = buildScheduleView(data, instance?.options?.visibility || 'all');
+      // 紧凑模式（主界面超宽）下先按“显示课表”的规则裁剪，再以正在上的课程为中心取一段；
+      // 次日课表没有“当前课程”，同样只显示开头附近的一段，避免整条课表撑出窗口
+      const compactView = compactSchedule
+        ? clampScheduleView(baseView, compactClassCount)
+        : null;
+      const view = compactView || baseView;
       // 次日课表的浮层/进度条没有意义，用类名统一隐藏
       scheduleElement.classList.toggle('nextDaySchedule', showNextDay);
       const element = scheduleElement.querySelector('.classContainer');
@@ -750,7 +758,15 @@
       // 让气泡从旧的屏幕位置滑过去，而不是先跳一下再滑。
       const hostsPopup = !!countdownContainer && countdownContainer.offsetParent === scheduleElement;
       const beforeHostRect = hostsPopup ? scheduleElement.getBoundingClientRect() : null;
+      // 紧凑模式下窗口段会随上下课切换，“新内容直接替换”看起来是一次跳变；
+      // 用旧内容克隆淡出 + 新内容原地淡入做交叉过渡（不做逐格平移：
+      // 高亮格子始终居中，平移量反映不了真实位移，反而会错位）
+      const crossFade = (compactView && options.animate !== false && element.children.length > 0)
+        ? startScheduleCrossFade(element)
+        : null;
       element.innerHTML = buildScheduleClassHtml(view.data, view.showNextLabel);
+      if (compactView) markCompactEdges(element);
+      if (crossFade) crossFade();
       if (beforeHostRect) {
         const afterHostRect = scheduleElement.getBoundingClientRect();
         countdownHostShift.x += beforeHostRect.left - afterHostRect.left;
@@ -761,6 +777,230 @@
     });
     classContainer = document.querySelector('.scheduleComponent .classContainer');
     inlineCountdown = classContainer?.querySelector('.inlineCountdown');
+  }
+
+  // 课表内容更换时的交叉过渡：克隆旧内容铺在原位淡出，新内容原地淡入，
+  // 背景始终由容器自身提供，不会闪底层桌面。
+  function startScheduleCrossFade(element) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ghost = element.cloneNode(true);
+    ghost.removeAttribute('id');
+    ghost.dataset.scheduleGhost = '1';
+    ghost.querySelectorAll('[id]').forEach((node) => node.removeAttribute('id'));
+    Object.assign(ghost.style, {
+      position: 'fixed',
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+      margin: '0',
+      padding: getComputedStyle(element).padding,
+      backgroundColor: 'transparent',
+      boxShadow: 'none',
+      backdropFilter: 'none',
+      WebkitBackdropFilter: 'none',
+      pointerEvents: 'none',
+      zIndex: '60',
+      // 克隆体不在 .scheduleComponent 内，紧凑模式的居中/不压缩规则要手动补上
+      justifyContent: 'center',
+      overflow: 'hidden'
+    });
+    Array.from(ghost.children).forEach((child) => { child.style.flex = '0 0 auto'; });
+    document.body.appendChild(ghost);
+    return () => {
+      // 目标透明度与两侧淡化类一致，动画结束后不会跳
+      Array.from(element.children).forEach((cell) => {
+        const target = cell.classList.contains('compactEdge')
+          ? 0.45
+          : (cell.classList.contains('compactEdgeSoft') ? 0.72 : 1);
+        cell.animate([{ opacity: 0 }, { opacity: target }], { duration: 220, easing: 'ease-out' });
+      });
+      const anim = ghost.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: 220, easing: 'ease-out', fill: 'forwards'
+      });
+      anim.finished.catch(() => {}).then(() => ghost.remove());
+    };
+  }
+
+  // ===== 紧凑课表：主界面宽度超出窗口时自动收缩课表组件 =====
+  // 判定：顶部模式（窗口全宽）下组件行宽度超过窗口宽度时进入；
+  // 进入后只显示当前课程附近的一段，课表组件宽度下限由 CSS 保证（450px）。
+  const COMPACT_SCHEDULE_MIN_COUNT = 3;   // 至少显示当前课程 + 前后各一节
+  const COMPACT_SCHEDULE_INIT_COUNT = 5;  // 初始显示节数
+  // 课表组件宽度下限，与 css/style.css 中局限紧凑模式的 min-width 保持一致
+  const COMPACT_SCHEDULE_MIN_WIDTH = 450;
+  let compactSchedule = false;
+  let compactClassCount = COMPACT_SCHEDULE_INIT_COUNT;
+  let compactSettling = false;
+  let compactNaturalWidth = 0;   // 进入紧凑前的课表自然宽度（缩短量以此为上限）
+  let compactSourceLength = 0;   // 当前课表实例“显示课表”裁剪后的课程总数
+
+  // 以正在上的课程为中心裁剪“显示课表”的结果；首尾不足时自然贴边（允许偏移）
+  function clampScheduleView(view, count) {
+    const data = view.data;
+    const length = Array.isArray(data.scheduleArray) ? data.scheduleArray.length : 0;
+    compactSourceLength = length;
+    const size = Math.max(COMPACT_SCHEDULE_MIN_COUNT, count);
+    if (length <= size) return null;
+    const highlight = data.currentHighlight || {};
+    let focus = Number.isInteger(highlight.displayIndex)
+      ? highlight.displayIndex
+      : (Number.isInteger(highlight.index) ? highlight.index : getScheduleFocusIndex(data));
+    focus = Math.max(0, Math.min(focus, length));
+    // 课间/下课要同时保留上一节与下一节，高亮（两节之间）才落在可见范围里
+    const anchor = (highlight.isBreak && focus > 0) ? focus - 1 : focus;
+    const start = Math.max(0, Math.min(anchor - Math.floor((size - 1) / 2), length - size));
+    const end = Math.min(length, start + size);
+    return {
+      data: sliceScheduleData(data, start, end),
+      // 最前面已不是当天第一节，“接下来”提示失去意义
+      showNextLabel: view.showNextLabel && start === 0
+    };
+  }
+
+  // 两侧课程逐级淡化：最外侧最淡、次外侧稍淡；正在上的课程不淡化
+  function markCompactEdges(element) {
+    const cells = Array.from(element.children).filter((child) => child.classList.contains('class'));
+    const highlightIndex = cells.findIndex((cell) => cell.id === 'highlighted');
+    const mark = (index, name) => {
+      if (index < 0 || index >= cells.length || index === highlightIndex) return;
+      cells[index].classList.add(name);
+    };
+    mark(0, 'compactEdge');
+    mark(cells.length - 1, 'compactEdge');
+    if (cells.length >= 5) {
+      mark(1, 'compactEdgeSoft');
+      mark(cells.length - 2, 'compactEdgeSoft');
+    }
+  }
+
+  function compactScheduleSupported() {
+    const mode = document.documentElement.dataset.position;
+    // 顶部/底部六种全宽位点都支持紧凑课表；左右竖排窗口窄，不启用
+    return mode.startsWith('top') || mode.startsWith('bottom');
+  }
+
+  // 窗口可用宽度（顶部模式窗口全宽，两侧留出 --top-space 边距）
+  function compactAvailableWidth() {
+    const edge = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-space')) || 0;
+    return document.documentElement.clientWidth - edge * 2;
+  }
+
+  function exitCompactSchedule() {
+    if (!compactSchedule) return;
+    compactSchedule = false;
+    compactNaturalWidth = 0;
+    delete document.documentElement.dataset.scheduleCompact;
+    document.documentElement.style.removeProperty('--compact-schedule-width');
+    setScheduleClass({ animate: false });
+  }
+
+  // 课表目标宽度：窗口可用宽度减去同排其它组件占用的宽度，即“刚好贴边”的宽度；
+  // 不会超过未压缩前的自然宽度（只缩不放），下限 450px
+  function compactTargetWidth() {
+    const scheduleElement = document.querySelector('.scheduleComponent');
+    if (!scheduleElement) return COMPACT_SCHEDULE_MIN_WIDTH;
+    const avail = compactAvailableWidth();
+    const row = scheduleElement.closest('.componentRow');
+    let others = 0;
+    if (row && scheduleElement.parentElement === row) {
+      const slots = Array.from(row.children).filter((child) => child.hasAttribute('data-component-slot'));
+      slots.forEach((child) => {
+        if (child !== scheduleElement) others += child.getBoundingClientRect().width;
+      });
+      const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+      others += gap * Math.max(0, slots.length - 1);
+    }
+    const natural = compactNaturalWidth > 0 ? compactNaturalWidth : Infinity;
+    return Math.max(COMPACT_SCHEDULE_MIN_WIDTH, Math.min(natural, Math.round(avail - others)));
+  }
+
+  // 当前渲染出的课表内容宽度（首尾格子跨度，含中间间距与分割线）。
+  // 用 offsetLeft/offsetWidth 而不是 rect：不受课程切换入场动画的 transform 影响，
+  // 避免动画期间测出偏小宽度导致节数反复调整。
+  function compactContentWidth() {
+    const element = document.querySelector('.scheduleComponent .classContainer');
+    if (!element) return 0;
+    const cells = Array.from(element.children);
+    if (!cells.length) return 0;
+    const first = cells[0];
+    const last = cells[cells.length - 1];
+    return Math.max(0, last.offsetLeft + last.offsetWidth - first.offsetLeft);
+  }
+
+  // 按目标宽度调整显示节数。
+  // reflow=true（进入紧凑/窗口变化）时按平均节宽重算一次节数；
+  // reflow=false（每秒 tick）只处理“内容溢出目标宽度”的减档，避免节数来回调整、
+  // 反复重建课表把切换动画重置掉。返回是否有改动。
+  function tuneCompactClassCount(target, reflow) {
+    if (!compactSourceLength) return false;
+    const element = document.querySelector('.scheduleComponent .classContainer');
+    if (!element) return false;
+    let changed = false;
+    if (reflow) {
+      const visible = Array.from(element.children).filter((child) => child.classList.contains('class')).length;
+      const content = compactContentWidth();
+      const avg = visible > 0 && content > 0 ? content / visible : 72;
+      let desired = Math.round(target / Math.max(40, avg));
+      if (desired % 2 === 0) desired += 1;
+      desired = Math.max(COMPACT_SCHEDULE_MIN_COUNT, Math.min(desired, compactSourceLength));
+      if (Math.abs(desired - compactClassCount) >= 2) {
+        compactClassCount = desired;
+        setScheduleClass({ animate: false });
+        changed = true;
+      }
+    }
+    // 课程名长短不一，估算后仍可能略溢出：逐档减到放得下为止
+    for (let i = 0; i < 3; i += 1) {
+      if (compactContentWidth() <= target + 1) break;
+      if (compactClassCount <= COMPACT_SCHEDULE_MIN_COUNT) break;
+      compactClassCount -= 2;
+      setScheduleClass({ animate: false });
+      changed = true;
+    }
+    return changed;
+  }
+
+  // 紧凑模式下按“刚好回到窗口内”的宽度收缩课表，并按该宽度调整显示节数。
+  // 这里只改宽度与 DOM，不做定位：调用方随后用带动画的 setCountdownerPosition 落位。
+  function settleCompactWidth(options = {}) {
+    if (!componentRows || compactSettling) return;
+    compactSettling = true;
+    try {
+      const target = compactTargetWidth();
+      const root = document.documentElement;
+      if (root.style.getPropertyValue('--compact-schedule-width') !== `${target}px`) {
+        root.style.setProperty('--compact-schedule-width', `${target}px`);
+      }
+      tuneCompactClassCount(target, options.reflow === true);
+    } finally {
+      compactSettling = false;
+    }
+  }
+
+  // 超界判定入口：reEvaluate=true 时先退出紧凑模式，按完整课表重新测量
+  function syncCompactSchedule(options = {}) {
+    if (!componentRows) return;
+    if (!compactScheduleSupported()) { exitCompactSchedule(); return; }
+    if (options.reEvaluate && compactSchedule) exitCompactSchedule();
+    if (compactSchedule) { settleCompactWidth({ reflow: options.reEvaluate === true }); return; }
+    const avail = compactAvailableWidth();
+    if (componentRows.getBoundingClientRect().width <= avail + 1) return;
+    // 记住未压缩前的自然宽度：缩短量不会超过它，避免“刚超一点就缩得很短”
+    compactNaturalWidth = Math.round(document.querySelector('.scheduleComponent')?.getBoundingClientRect().width || 0);
+    compactSchedule = true;
+    compactClassCount = COMPACT_SCHEDULE_INIT_COUNT;
+    const root = document.documentElement;
+    // 先以自然宽度进入紧凑模式，再切到目标宽度，让宽度按 transition 平滑收缩
+    root.style.setProperty('--compact-schedule-width', `${compactNaturalWidth}px`);
+    root.dataset.scheduleCompact = '1';
+    void root.offsetWidth;
+    root.style.setProperty('--compact-schedule-width', `${compactTargetWidth()}px`);
+    setScheduleClass({ animate: false });
+    settleCompactWidth({ reflow: true });
+    setCountdownerPosition({ animate: false });
+    reportWindowBounds();
   }
 
   function setBackgroundDisplay() {
@@ -778,6 +1018,20 @@
     while (row) {
       if (row.querySelector('[data-component-slot]')) return true;
       row = row.nextElementSibling;
+    }
+    return false;
+  }
+
+  // 底部三档下行序倒置：DOM 里位于课表之前的行，视觉上出现在课表上方。
+  // 这时悬浮框无处向上弹出，需要强制内嵌（与“课表下方有组件”同理）。
+  function hasComponentAboveSchedule() {
+    const scheduleComponent = document.querySelector('.scheduleComponent');
+    const scheduleRow = scheduleComponent?.closest('.componentRow');
+    if (!scheduleRow) return false;
+    let row = scheduleRow.previousElementSibling;
+    while (row) {
+      if (row.querySelector('[data-component-slot]')) return true;
+      row = row.previousElementSibling;
     }
     return false;
   }
@@ -960,11 +1214,14 @@
       // 课间倒计时不受“课上计时”开关影响
       inlineCountdown.style.display = (isClassCountdown || scheduleData.currentHighlight.isBreak) ? 'inline' : 'none';
     }
-    const isRightLayout = document.documentElement.dataset.position === 'right';
+    const isRightLayout = ['right', 'left'].includes(document.documentElement.dataset.position);
     let popupVisible = true;
     // 用户在“软件设置 → 基础设置”里显式选择“内嵌倒计时”时，
     // 任何模式下都不再弹出下方悬浮倒计时框（即使课表行下方没有组件）
     const inlineChosen = settings?.countdown_style === 'inline';
+    // 底部三档下，课表上方的行会挡住向上弹出的悬浮框：强制内嵌
+    const isBottomBand = document.documentElement.dataset.position.startsWith('bottom');
+    const forceInlineByStack = isBottomBand && hasComponentAboveSchedule();
     if (scheduleData.currentHighlight.type === 'current') {
       if (isClassCountdown) {
         if (isClassHidden) { // 上课隐藏 -> 显示顶部小窗口（与布局模式无关）
@@ -982,7 +1239,7 @@
           }
           miniName.innerText = scheduleData.currentHighlight.fullName
           miniTime.innerText = scheduleData.currentHighlight.countdownText
-        } else if (isRightLayout || inlineChosen || hasComponentBelowSchedule()) {
+        } else if (isRightLayout || inlineChosen || hasComponentBelowSchedule() || forceInlineByStack) {
           // 倒计时已内联在高亮格子中（right 模式/用户选择内嵌），不重复显示倒计时框
           popupVisible = false;
           miniCountdown.style.display = 'none';
@@ -997,11 +1254,11 @@
     }
     else if (scheduleData.currentHighlight.isBreak) {
       // 课间倒计时窗口始终显示，与“课上计时”开关无关；选择内嵌时同样不弹出
-      popupVisible = !isRightLayout && !inlineChosen && !hasComponentBelowSchedule();
+      popupVisible = !isRightLayout && !inlineChosen && !hasComponentBelowSchedule() && !forceInlineByStack;
       miniCountdown.style.display = 'none';
     }
     else { // 下一节课预告：倒计时框正常显示（right 模式下定位在课程列底部）
-      popupVisible = !inlineChosen;
+      popupVisible = !inlineChosen && !forceInlineByStack;
       miniCountdown.style.display = 'none'
     }
     document.querySelectorAll('.scheduleComponent .countdowner').forEach((element) => {
@@ -1164,11 +1421,21 @@
     }
     // 没有高亮时间段（上学前/放学后）时不需要定位
     if (typeof offset.x !== 'number' || typeof offset.y !== 'number') return
+    // 底部三档：悬浮框改为从课表条上方向上弹出（三角形翻转朝下），其余模式仍向下展开。
+    // 向上弹出需要额外的顶部空间：把容器整体下移气泡高度，窗口随之增高，
+    // 气泡正好落在窗口顶部（否则会被窗口上边界裁掉）。
+    if (document.documentElement.dataset.position.startsWith('bottom')) {
+      const popupHeight = countdownContainer.style.display === 'none' ? 0 : countdownContainer.offsetHeight;
+      offset.y = classContainer.offsetTop - popupHeight;
+      root.style.setProperty('--bottom-popup-offset', `${popupHeight}px`);
+    } else {
+      root.style.setProperty('--bottom-popup-offset', '0px');
+    }
     // 顶排模式下窗口全宽，悬浮框贴近屏幕左右边缘时按视口宽度钳制，
     // 否则加大倒计时字号后宽出的部分会被窗口裁掉（right 竖排的窗口宽度本身按内容测量）。
     // offset.x 相对课表组件，视口边界相对窗口；先把视口左右边界换算到课表坐标系，
     // 避免首节需要负偏移时被误钳为 left:0，导致三角形向右错开。
-    if (document.documentElement.dataset.position !== 'right') {
+    if (!['right', 'left'].includes(document.documentElement.dataset.position)) {
       const host = countdownContainer.offsetParent || classContainer.closest('.scheduleComponent')
       const hostLeft = host ? host.getBoundingClientRect().left : 0
       const width = countdownContainer.offsetWidth
@@ -1329,6 +1596,20 @@
         component.options.colorDark
       );
       const days = element.querySelector('.countdownDays');
+      // 目标名称 AA：显示为“距离 AA 还有 BB 天”；
+      // 留空时退回原来的“BB 天”，不影响旧配置
+      const targetName = String(component.options.name ?? '').trim();
+      const nameEl = element.querySelector('.countdownTarget');
+      const prefixEl = element.querySelector('.countdownPrefix');
+      const midEl = element.querySelector('.countdownMid');
+      [prefixEl, nameEl, midEl].forEach((node) => {
+        if (node) node.style.display = targetName ? '' : 'none';
+      });
+      if (nameEl) {
+        nameEl.innerText = targetName;
+        nameEl.dataset.lowContrast = accent.lowContrast ? 'true' : 'false';
+      }
+      // 目标天数 BB：按终止日期自动计算
       if (days) {
         days.innerText = value;
         days.style.removeProperty('color');
@@ -1383,6 +1664,9 @@
       // 放学时刻到了要按“放学后”模式切换次日课表
       scheduleData.isFinished != lastScheduleData.isFinished || reset) {
       setScheduleClass()
+      // 紧凑模式下按新数据收敛节数（可能静默重建一次），必须在带动画的定位之前，
+      // 否则定位启动的水滴动画会被随后的重建/硬定位掐掉
+      if (compactSchedule) settleCompactWidth()
       // 正常换课、系统时间被拨动、布局重建（新节点已被 seed 到旧位置）
       // 都保留滑动过渡 + 水滴动画
       setCountdownerPosition()
@@ -1632,7 +1916,7 @@
   // 由 ResizeObserver 下一帧自然触发，避免“先窄后宽”的两次跳变。
   function syncRightColumnWidth() {
     if (!componentRows) return false
-    if (document.documentElement.dataset.position !== 'right') {
+    if (!['right', 'left'].includes(document.documentElement.dataset.position)) {
       componentRows.style.removeProperty('--right-column-width')
       return false
     }
@@ -1661,7 +1945,7 @@
   function syncTopComponentHeight() {
     if (!componentRows) return false
     const mode = document.documentElement.dataset.position
-    if (mode !== 'top' && mode !== 'top-right') {
+    if (!mode.startsWith('top') && !mode.startsWith('bottom')) {
       componentRows.style.removeProperty('--unified-component-height')
       return false
     }
@@ -1718,7 +2002,7 @@
     // 顶部居中 / 顶部靠右：先统一各组件高度再测量；其它模式下清除残留的统一高度约束
     //（约束仅对 top / top-right 的 CSS 生效，残留值在 right 模式下不影响渲染，但仍清理）
     if (syncTopComponentHeight()) return { restylePending: true };
-    if (mode === 'right') {
+    if (mode === 'right' || mode === 'left') {
       if (syncRightColumnWidth()) return { restylePending: true };
       const edgeMargin = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-space')) || 4;
       let contentW = rowsRect.width;
@@ -1770,7 +2054,7 @@
       requestAnimationFrame(() => reportWindowBounds());
       return;
     }
-    if (mode === 'right') {
+    if (mode === 'right' || mode === 'left') {
       if (size.height > 20 && size.width > 40
         && (size.height !== lastReportedBounds.height || size.width !== lastReportedBounds.width)) {
         lastReportedBounds = { width: size.width, height: size.height };
@@ -1784,6 +2068,8 @@
   // 行宽/行高变化（组件被拉宽、增减组件）后格子会重新分配宽度，
   // 悬浮框需要跟随高亮格重新居中，否则三角会偏离格子中心。
   new ResizeObserver(() => {
+    // 未进入紧凑模式时检查主界面是否已经超出窗口（进入后由 settleCompactWidth 自行收敛）
+    if (!compactSchedule && !positionSwitchAnimating) syncCompactSchedule()
     // 课表内容换组（区间切换/隐藏已上完的课）本身就会改变行宽，此时 tick 刚按新
     // 布局给悬浮框起了水滴位移；这里的硬定位会把动画掐断，气泡直接瞬移过去。
     // 动画进行中先让动画跑完（终点就是新布局的位置），落位后再由 finished 回调补报尺寸。
@@ -1794,6 +2080,13 @@
     setCountdownerPosition({ animate: false })
     reportWindowBounds()
   }).observe(componentRows)
+
+  // 窗口宽度变化（分辨率/DPI 切换、right 模式收放）：重新判定紧凑课表
+  let compactResizeTimer = null
+  window.addEventListener('resize', () => {
+    clearTimeout(compactResizeTimer)
+    compactResizeTimer = setTimeout(() => syncCompactSchedule({ reEvaluate: true }), 120)
+  })
 
   // 点击“星期 / 日期”组件角标（小字）：把点击位置一并告知主进程，
   // 让托盘菜单在该位置向下弹出（原先固定在托盘图标处、且在窗口右下角弹出）
@@ -1886,16 +2179,21 @@
 
   ipcRenderer.on('position-mode-changed', async (e, mode) => {
     // 软件设置中选择窗口位置后立即预览（尚未保存到文件）
-    if (mode === 'top-right' || mode === 'right' || mode === 'top') {
+    if (['top', 'top-left', 'top-right', 'bottom', 'bottom-left', 'bottom-right', 'left', 'right'].includes(mode)) {
       settings.window_position = mode
     }
     const nextMode = settings?.window_position || 'top'
     const prevMode = document.documentElement.dataset.position || 'top'
-    if (prevMode === nextMode) { applyPositionMode(); reportWindowBounds(); return }
+    if (prevMode === nextMode) { applyPositionMode(); reportWindowBounds(); syncCompactSchedule({ reEvaluate: true }); return }
 
-    // top ↔ top-right 只是内容在同一个窗口里的对齐方式变化，窗口矩形不动；
-    // 这种情况用组件 FLIP 把内容从旧位置滑到新位置
-    if (prevMode !== 'right' && nextMode !== 'right') {
+    // 同一窗口带内切换（顶部三档之间 / 底部三档之间）只是窗口不变、
+    // 内容对齐方式变化，用组件 FLIP 把内容从旧位置滑到新位置；
+    // 跨带（顶↔底、顶/底↔左右竖排）才需要移动/改宽窗口
+    const isSideMode = (m) => m === 'left' || m === 'right';
+    const isBottomBand = (m) => m.startsWith('bottom');
+    const sameBand = (a, b) => (a.startsWith('top') && b.startsWith('top'))
+      || (isBottomBand(a) && isBottomBand(b));
+    if (sameBand(prevMode, nextMode)) {
       const oldRects = captureComponentRects()
       settings.window_position = nextMode
       applyPositionMode()
@@ -1903,6 +2201,7 @@
       if (oldRects) playLayoutMoveAnimation(oldRects)
       refreshCountdownLayout()
       reportWindowBounds()
+      syncCompactSchedule({ reEvaluate: true })
       return
     }
 
@@ -1945,7 +2244,7 @@
       const moving = ipcRenderer.invoke('apply-position-bounds', {
         width: size?.width,
         height: size?.height,
-        animateHeight: nextMode === 'right'
+        animateHeight: isSideMode(nextMode)
       })
       // 窗口已按新模式开始移动，此时内容淡入不会露出任何错位的中间态；
       // 淡入与窗口位移重叠进行，观感是“窗口变形的同时内容浮现”
@@ -1966,6 +2265,8 @@
         // 悬浮框按终态布局重新对位，并补报一次窗口尺寸
         refreshCountdownLayout()
         reportWindowBounds()
+        // 窗口矩形已到终态，重新判定紧凑课表（right 模式会自动退出）
+        syncCompactSchedule({ reEvaluate: true })
       }
     }
   })
@@ -1975,6 +2276,7 @@
     applyTheme()
     tick(true)
     refreshCountdownLayout()
+    requestAnimationFrame(() => syncCompactSchedule({ reEvaluate: true }))
   })
 
   // 天气设置保存后只重新拉取天气，不刷新整个主界面
@@ -1991,6 +2293,7 @@
       applyScheduleCss()
       tick(true)
       refreshCountdownLayout()
+      requestAnimationFrame(() => syncCompactSchedule({ reEvaluate: true }))
     })
   })
 
@@ -2018,6 +2321,8 @@
       tick(true)
       refreshCountdownLayout()
       refreshWeather()
+      // 结构变化已由 renderComponentLayout 重建后判定，其余改动（间距/字号等）在这里补测
+      if (!layoutChanged) requestAnimationFrame(() => syncCompactSchedule({ reEvaluate: true }))
     })
   })
 
@@ -2936,7 +3241,7 @@
 
     // 文字过长时启用滚动：横排从右至左，竖排从下至上；
     // 滚动未结束前不关闭提醒（即使设置的时长很短）。
-    const isRight = document.documentElement.dataset.position === 'right';
+    const isRight = ['right', 'left'].includes(document.documentElement.dataset.position);
     // 先临时设为不换行以测量真实溢出宽度/高度，避免换行导致 scrollW===clientW
     const prevWhiteSpace = reminderText.style.whiteSpace;
     reminderText.style.whiteSpace = 'nowrap';
@@ -2992,20 +3297,31 @@
     const secondaryReminderBarFill = document.getElementById('secondaryReminderBarFill');
     if (!secondaryReminder || !secondaryReminderText || !secondaryReminderBarFill) return;
     secondaryReminderText.textContent = info.text || '';
-    // 参考 ClassIsland 的 Overlay：课表条保持原底色，仅在底边显示一条强调色进度线，
-    // 剩余时间从右向左收缩（scaleX 1→0），竖排模式同样保留横向底边进度线
-    const barColor = info.color || 'rgba(0, 0, 0, 0.85)';
-    secondaryReminder.style.setProperty('--secondary-reminder-bar-color', barColor);
+    // 倒计时层使用与强提醒相同的颜色但降低透明度（约 55%），与右侧组件形成过渡；
+    // 横排：左缘固定、右边界从右至左收缩；竖排（右侧竖排）：下缘固定、上边界从下至上收缩
+    const isRightMode = ['right', 'left'].includes(document.documentElement.dataset.position);
+    const baseColor = info.color || 'rgba(0, 0, 0, 0.85)';
+    const semiColor = baseColor.startsWith('#')
+      ? baseColor // 十六进制颜色直接用作条色
+      : baseColor.replace(/rgba?\(([^)]+)\)/, (match, inner) => {
+          const parts = inner.split(',').map((s) => s.trim());
+          const r = parts[0], g = parts[1], b = parts[2], a = parts[3];
+          return `rgba(${r}, ${g}, ${b}, ${a ? Math.min(0.55, parseFloat(a)) : 0.55})`;
+        });
+    secondaryReminder.style.setProperty('--secondary-reminder-bar-color', semiColor);
     secondaryReminder.classList.add('active');
     secondaryDuration = Math.max(1000, info.duration || 3000);
     secondaryStartAt = performance.now();
     secondaryReminderBarFill.style.transition = 'none';
-    secondaryReminderBarFill.style.transform = 'scaleX(1)';
+    secondaryReminderBarFill.style.transform = isRightMode ? 'scaleY(1)' : 'scaleX(1)';
     void secondaryReminderBarFill.offsetWidth;
+    // 逐帧更新倒计时遮罩：横排从右至左（scaleX 1→0），竖排从下至上（scaleY 1→0）
     const tickBar = (now) => {
       const elapsed = now - secondaryStartAt;
       const progress = Math.min(1, elapsed / secondaryDuration);
-      secondaryReminderBarFill.style.transform = `scaleX(${1 - progress})`;
+      secondaryReminderBarFill.style.transform = isRightMode
+        ? `scaleY(${1 - progress})`
+        : `scaleX(${1 - progress})`;
       if (progress < 1) {
         secondaryRaf = requestAnimationFrame(tickBar);
       } else {
@@ -3021,7 +3337,7 @@
     const secondaryReminder = document.getElementById('secondaryReminder');
     const secondaryReminderBarFill = document.getElementById('secondaryReminderBarFill');
     if (secondaryReminder) secondaryReminder.classList.remove('active');
-    // 清除内联 transform，由 CSS 恢复满格
+    // 清除内联 transform，由 CSS 按横排(scaleX)/竖排(scaleY)恢复满格
     if (secondaryReminderBarFill) secondaryReminderBarFill.style.transform = '';
   }
 

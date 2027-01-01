@@ -47,6 +47,18 @@ const {
   Button, Checkbox, Field, Input, Nav, NavDivider, NavItem, Slider, Switch, Tab, TabList, Textarea,
 } = fluentComponents;
 
+// 窗口位置示意图上的 8 个位点：顶部/底部各三档 + 左右竖排两档
+const POSITION_PRESETS = [
+  { value: 'top-left', label: '顶部靠左', style: { left: '10px', top: '10px' } },
+  { value: 'top', label: '顶部居中', style: { left: '50%', top: '10px', transform: 'translateX(-50%)' } },
+  { value: 'top-right', label: '顶部靠右', style: { right: '10px', top: '10px' } },
+  { value: 'left', label: '左侧竖排', style: { left: '10px', top: '50%', transform: 'translateY(-50%)' } },
+  { value: 'right', label: '右侧竖排', style: { right: '10px', top: '50%', transform: 'translateY(-50%)' } },
+  { value: 'bottom-left', label: '底部靠左', style: { left: '10px', bottom: '10px' } },
+  { value: 'bottom', label: '底部居中', style: { left: '50%', bottom: '10px', transform: 'translateX(-50%)' } },
+  { value: 'bottom-right', label: '底部靠右', style: { right: '10px', bottom: '10px' } },
+];
+
 const NAV_ITEMS = [
   { page: 'basic', label: '基础设置', icon: <SettingsRegular /> },
   { page: 'components', label: '组件设置', icon: <GridRegular /> },
@@ -962,6 +974,7 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
                     />
                   </Field>
                   <Field
+                    className="settingsRowWide"
                     label="轮换偏移"
                     hint="分别校准二/三/四周轮换：显示本周实际按第几周轮换，若不符选择本周周次即可，双周/三周/四周互不影响，对所有课表内轮换和多课表轮换生效。"
                   >
@@ -992,19 +1005,35 @@ function SoftwareSettingsApp({ onThemeModeChange }) {
               <div className={styles.panel}>
                 <h3 className={styles.panelTitle}>窗口位置</h3>
                 <Field
+                  className="settingsRowWide"
                   label="排列方式"
-                  hint="控制课表条在屏幕上的排列位置：顶部居中、顶部靠右（每行右对齐），或右侧竖排（各行从右到左、行内组件自上而下），选择后立即生效并自动保存。"
+                  hint="在下方屏幕示意图中点击对应位点即可切换：顶部/底部六档按左、中、右贴边，左侧/右侧竖排贴边并垂直居中；选择后立即预览并自动保存。"
                 >
-                  <Select
-                    className={styles.controlWidth}
-                    id="positionModeSelect"
-                    value={positionMode}
-                    onChange={(event) => changePositionMode(event.target.value)}
-                  >
-                    <option value="top">顶部居中</option>
-                    <option value="top-right">顶部靠右</option>
-                    <option value="right">右侧竖排</option>
-                  </Select>
+                  <div className={styles.positionPicker} role="radiogroup" aria-label="窗口位置">
+                    <div className={styles.positionScreen}>
+                      {POSITION_PRESETS.map((preset) => (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={positionMode === preset.value}
+                          aria-label={preset.label}
+                          title={preset.label}
+                          onClick={() => changePositionMode(preset.value)}
+                          className={mergeClasses(
+                            styles.positionDot,
+                            positionMode === preset.value && styles.positionDotActive,
+                          )}
+                          style={preset.style}
+                        >
+                          <span className={styles.positionDotBar} />
+                        </button>
+                      ))}
+                    </div>
+                    <span className={styles.positionCaption}>
+                      {POSITION_PRESETS.find((preset) => preset.value === positionMode)?.label || '顶部居中'}
+                    </span>
+                  </div>
                 </Field>
                 <Field
                   label="倒计时样式"

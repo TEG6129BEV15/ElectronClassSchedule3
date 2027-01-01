@@ -170,16 +170,17 @@ export const useStyles = makeStyles({
   pageTitle: {
     ...shorthands.margin(0, 0, tokens.spacingVerticalXXS),
     fontFamily: FONT_DISPLAY,
-    fontSize: tokens.fontSizeBase600,
-    lineHeight: tokens.lineHeightBase600,
+    // 与 Win11 / ClassIsland 设置页一致：28px 标题 + 14px 描述
+    fontSize: tokens.fontSizeHero700,
+    lineHeight: tokens.lineHeightHero700,
     fontWeight: tokens.fontWeightSemibold,
     color: tokens.colorNeutralForeground1,
   },
   pageIntro: {
     ...shorthands.margin(0),
     color: tokens.colorNeutralForeground2,
-    fontSize: tokens.fontSizeBase300,
-    lineHeight: tokens.lineHeightBase300,
+    fontSize: tokens.fontSizeBase400,
+    lineHeight: tokens.lineHeightBase400,
   },
 
   // ===== 卡片与表单 =====
@@ -194,6 +195,12 @@ export const useStyles = makeStyles({
     boxShadow: 'var(--app-card-shadow)',
     padding: tokens.spacingHorizontalL,
     marginBottom: tokens.spacingVerticalL,
+    transitionProperty: 'border-color, background-color',
+    transitionDuration: '120ms',
+    transitionTimingFunction: tokens.curveEasyEase,
+    '&:hover': {
+      borderColor: tokens.colorNeutralStroke1,
+    },
   },
   panelTitle: {
     ...shorthands.margin(0),
@@ -208,9 +215,10 @@ export const useStyles = makeStyles({
   },
   settingsGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+    // ClassIsland 的 SettingsCard 是单列纵向列表：每项一行，标题在左、控件在右
+    gridTemplateColumns: 'minmax(0, 1fr)',
     columnGap: tokens.spacingHorizontalL,
-    rowGap: tokens.spacingVerticalL,
+    rowGap: tokens.spacingVerticalXS,
   },
   // Win11 设置里下拉/输入不会铺满整行，限制在便于扫读的宽度
   controlWidth: {
@@ -219,7 +227,7 @@ export const useStyles = makeStyles({
   field: {
     display: 'flex',
     flexDirection: 'column',
-    rowGap: tokens.spacingVerticalSNudge,
+    rowGap: tokens.spacingVerticalS,
     minWidth: 0,
   },
   fieldHelp: {
@@ -268,7 +276,8 @@ export const useStyles = makeStyles({
     display: 'flex',
     alignItems: 'flex-end',
     columnGap: tokens.spacingHorizontalM,
-    maxWidth: `calc(${tokens.spacingHorizontalXXXL} * 12)`,
+    // 行式设置卡片需要整行宽度，不能限制最大宽度（否则标题列会被挤成窄条）
+    width: '100%',
   },
   timeOffsetInput: {
     width: `calc(${tokens.spacingHorizontalXXXL} * 7)`,
@@ -1240,5 +1249,68 @@ export const useStyles = makeStyles({
   },
   ruleShutdownInput: {
     width: `calc(${tokens.spacingHorizontalXXXL} * 3 + ${tokens.spacingHorizontalM})`,
+  },
+
+  // ===== 窗口位置示意图 =====
+  // 用一个“屏幕”矩形展示 8 个位点：顶部/底部各三档、左右两档竖排。
+  // 点击位点即切换位置，当前位点用品牌色高亮。
+  positionPicker: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    rowGap: tokens.spacingVerticalXS,
+  },
+  positionScreen: {
+    position: 'relative',
+    width: '360px',
+    maxWidth: '100%',
+    height: '176px',
+    borderRadius: tokens.borderRadiusLarge,
+    border: `1px solid ${tokens.colorNeutralStroke2}`,
+    backgroundColor: tokens.colorNeutralBackground2,
+  },
+  positionDot: {
+    position: 'absolute',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '26px',
+    height: '26px',
+    padding: 0,
+    border: `1px solid ${tokens.colorNeutralStroke1}`,
+    borderRadius: '50%',
+    backgroundColor: tokens.colorNeutralBackground1,
+    cursor: 'pointer',
+    transitionProperty: 'background-color, border-color, box-shadow',
+    transitionDuration: '120ms',
+    transitionTimingFunction: tokens.curveEasyEase,
+    '&:hover': {
+      border: `1px solid ${tokens.colorBrandStroke1}`,
+      backgroundColor: tokens.colorNeutralBackground1Hover,
+    },
+    '&:focus-visible': {
+      outline: `2px solid ${tokens.colorStrokeFocus2}`,
+      outlineOffset: '1px',
+    },
+  },
+  positionDotActive: {
+    border: `1px solid ${tokens.colorBrandBackground}`,
+    backgroundColor: tokens.colorBrandBackground,
+    boxShadow: `0 0 0 1px ${tokens.colorBrandBackground}`,
+    '& span': {
+      backgroundColor: tokens.colorNeutralForegroundOnBrand,
+    },
+  },
+  positionDotBar: {
+    width: '8px',
+    height: '8px',
+    borderRadius: '50%',
+    backgroundColor: tokens.colorNeutralForeground4,
+    transitionProperty: 'background-color',
+    transitionDuration: '120ms',
+  },
+  positionCaption: {
+    fontSize: tokens.fontSizeBase200,
+    color: tokens.colorNeutralForeground3,
   },
 });

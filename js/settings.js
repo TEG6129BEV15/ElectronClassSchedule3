@@ -84,7 +84,18 @@ const _settings = {
         "longitude": 112.5603,
         "city_name": "太原"
     },
-    "countdown_style": "floating"
+    "countdown_style": "floating",
+    "security_protect": {
+        "settings": false,
+        "editor": false,
+        "security": false,
+        "quit": false,
+        "restart": false,
+        "hidden": false,
+        "windowHide": false,
+        "ontop": false,
+        "countdown": false
+    }
 }
 
 var settings = JSON.parse(JSON.stringify(_settings))

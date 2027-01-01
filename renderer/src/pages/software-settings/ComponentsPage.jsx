@@ -934,6 +934,14 @@ function ComponentEditorFields({ component, onOption, pluginSchema, containerCon
             onChange={(next) => onOption('target', next)}
           />
         </Field>
+        <Field label="目标名称（如：高考）">
+          <Input
+            type="text"
+            placeholder="留空则只显示天数"
+            value={String(options.name || '')}
+            onChange={(event) => onOption('name', event.target.value)}
+          />
+        </Field>
         <Checkbox
           label="显示进度条（起始日 → 终止日）"
           checked={options.showProgress === true}

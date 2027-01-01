@@ -16,18 +16,89 @@
   <style>
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
-    /* 窗口与面板等大：不留透明边距，避免窗口“偏大”后灰边区域吞掉点击 */
-    body { font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; color: #f5f5f5; padding: 0; }
+    body {
+      font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+      padding: 0;
+    }
+
+    /* Win11 配色：深色 / 浅色两套，沿用系统风格的表面、描边与强调色 */
+    :root {
+      --surface: rgba(44, 44, 44, 0.96);
+      --surface-solid: #2c2c2c;
+      --stroke: rgba(255, 255, 255, 0.08);
+      --stroke-strong: rgba(255, 255, 255, 0.16);
+      --text: #ffffff;
+      --text-2: rgba(255, 255, 255, 0.62);
+      --input-bg: rgba(255, 255, 255, 0.06);
+      --input-bg-focus: rgba(255, 255, 255, 0.04);
+      --control-hover: rgba(255, 255, 255, 0.08);
+      --control-pressed: rgba(255, 255, 255, 0.05);
+      --accent: #60cdff;
+      --accent-hover: #7ad7ff;
+      --accent-text: #000000;
+      --danger: #ff99a4;
+    }
+    .theme-light {
+      --surface: rgba(249, 249, 249, 0.96);
+      --surface-solid: #f9f9f9;
+      --stroke: rgba(0, 0, 0, 0.08);
+      --stroke-strong: rgba(0, 0, 0, 0.16);
+      --text: #1b1b1b;
+      --text-2: rgba(0, 0, 0, 0.58);
+      --input-bg: rgba(255, 255, 255, 0.7);
+      --input-bg-focus: #ffffff;
+      --control-hover: rgba(0, 0, 0, 0.05);
+      --control-pressed: rgba(0, 0, 0, 0.03);
+      --accent: #0067c0;
+      --accent-hover: #1975c5;
+      --accent-text: #ffffff;
+      --danger: #c42b1c;
+    }
+
+    /* 窗口已铺材质底图：底色与模糊由材质层提供，着色层只留薄薄一层，
+       否则 0.96 的不透明度会把背后的模糊完全盖住 */
+    body.has-backdrop { --surface: rgba(32, 32, 32, 0.5); }
+    .theme-light body.has-backdrop { --surface: rgba(249, 249, 249, 0.6); }
+
+    body { color: var(--text); }
+
     .panel {
+      position: relative;
       height: 100%;
-      padding: 16px 18px;
-      border-radius: 10px;
-      background: rgba(32, 32, 36, 0.97);
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      padding: 16px 18px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--stroke);
+      overflow: hidden;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
+      animation: panel-in 180ms cubic-bezier(0.1, 0.9, 0.2, 1) both;
     }
+    /* 着色层：压在模糊底图之上、面板内容之下 */
+    .tint {
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      background: var(--surface);
+    }
+    /* 材质底图：验证窗背后的屏幕截图，高斯模糊后当亚克力用 */
+    .material {
+      position: absolute;
+      inset: 0;
+      z-index: -2;
+      background-image: var(--popup-backdrop, none);
+      background-size: 100% 100%;
+      filter: blur(28px) saturate(150%);
+      transform: scale(1.15);
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+    body.has-backdrop .material { opacity: 1; }
+    @keyframes panel-in {
+      from { opacity: 0; transform: translateY(6px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
     .title {
       font-size: 15px;
       font-weight: 600;
@@ -35,90 +106,121 @@
       align-items: center;
       justify-content: space-between;
       -webkit-app-region: drag;
+      letter-spacing: 0.1px;
     }
     .title .close {
       -webkit-app-region: no-drag;
+      width: 30px;
+      height: 26px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
       border: none;
+      border-radius: 4px;
       background: transparent;
-      color: #bbb;
-      font-size: 15px;
+      color: var(--text-2);
+      font-size: 13px;
       line-height: 1;
-      padding: 2px 4px;
+      transition: background-color .12s ease, color .12s ease;
     }
-    .title .close:hover { color: #fff; }
+    .title .close:hover { background: var(--control-hover); color: var(--text); }
+    .title .close:active { background: var(--control-pressed); }
+
     .reason {
       font-size: 12.5px;
-      color: #b8b8b8;
+      color: var(--text-2);
       line-height: 1.5;
     }
+
+    .inputWrap { position: relative; }
     input[type="password"] {
-      height: 34px;
+      width: 100%;
+      height: 32px;
       padding: 0 10px;
-      border-radius: 6px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      background: rgba(255, 255, 255, 0.08);
-      color: #fff;
-      font-size: 14px;
+      border-radius: 4px;
+      border: 1px solid var(--stroke-strong);
+      border-bottom-color: var(--stroke-strong);
+      background: var(--input-bg);
+      color: var(--text);
+      font-size: 13.5px;
       outline: none;
+      transition: border-color .12s ease, background-color .12s ease, box-shadow .12s ease;
     }
-    input[type="password"]:focus { border-color: #4cc2ff; }
+    input[type="password"]:hover { background: var(--input-bg-focus); }
+    input[type="password"]:focus {
+      background: var(--input-bg-focus);
+      border-color: var(--stroke-strong);
+      box-shadow: inset 0 -2px 0 0 var(--accent);
+    }
+    input[type="password"].invalid {
+      border-color: var(--danger);
+      box-shadow: inset 0 -2px 0 0 var(--danger);
+    }
+    input[type="password"].invalid:focus {
+      border-color: var(--danger);
+      box-shadow: inset 0 -2px 0 0 var(--danger);
+    }
+    input[type="password"]::placeholder { color: var(--text-2); }
+
+    /* 验证失败时轻微抖动，比单纯变红更容易被注意到 */
+    .shake { animation: shake 220ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both; }
+    @keyframes shake {
+      10%, 90% { transform: translateX(-1px); }
+      20%, 80% { transform: translateX(2px); }
+      30%, 50%, 70% { transform: translateX(-3px); }
+      40%, 60% { transform: translateX(3px); }
+    }
+
     .error {
-      min-height: 18px;
-      font-size: 12.5px;
-      color: #ff8080;
+      min-height: 17px;
+      font-size: 12px;
+      line-height: 17px;
+      color: var(--danger);
+      transition: color .12s ease;
     }
+    .error.idle { color: var(--text-2); }
+
     .actions { margin-top: auto; display: flex; justify-content: flex-end; gap: 8px; }
     button.action {
       height: 32px;
-      padding: 0 16px;
-      border-radius: 6px;
-      border: 1px solid rgba(255, 255, 255, 0.2);
-      background: rgba(255, 255, 255, 0.1);
-      color: #f0f0f0;
+      padding: 0 18px;
+      border-radius: 4px;
+      border: 1px solid var(--stroke-strong);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
       font-size: 13px;
       cursor: pointer;
+      transition: background-color .12s ease, border-color .12s ease, transform .06s ease, opacity .12s ease;
     }
-    button.action:hover { background: rgba(255, 255, 255, 0.18); }
-    button.action.primary { background: #0f6cbd; border-color: #0f6cbd; }
-    button.action.primary:hover { background: #1a7fd4; }
-
-    /* ===== 浅色主题 ===== */
-    .theme-light body { color: #1f1f1f; }
-    .theme-light .panel {
-      background: rgba(245, 245, 247, 0.97);
-      border-color: rgba(0, 0, 0, 0.10);
+    .theme-light button.action { background: rgba(255, 255, 255, 0.7); }
+    button.action:hover { background: var(--control-hover); }
+    button.action:active { background: var(--control-pressed); transform: scale(0.985); }
+    button.action:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    button.action.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-text);
+      font-weight: 600;
     }
-    .theme-light .title .close { color: #666; }
-    .theme-light .title .close:hover { color: #1f1f1f; }
-    .theme-light .reason { color: #666; }
-    .theme-light input[type="password"] {
-      border-color: rgba(0, 0, 0, 0.18);
-      background: rgba(255, 255, 255, 0.9);
-      color: #1f1f1f;
-    }
-    .theme-light input[type="password"]:focus { border-color: #0f6cbd; }
-    .theme-light .error { color: #d13438; }
-    .theme-light button.action {
-      border-color: rgba(0, 0, 0, 0.16);
-      background: rgba(0, 0, 0, 0.05);
-      color: #1f1f1f;
-    }
-    .theme-light button.action:hover { background: rgba(0, 0, 0, 0.10); }
-    .theme-light button.action.primary { background: #0f6cbd; border-color: #0f6cbd; color: #fff; }
-    .theme-light button.action.primary:hover { background: #1a7fd4; }
+    button.action.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    button.action:disabled { opacity: 0.5; cursor: default; transform: none; }
   </style>
 </head>
 
 <body>
   <div class="panel">
+    <div class="material" aria-hidden="true"></div>
+    <div class="tint" aria-hidden="true"></div>
     <div class="title">
       <span>需要验证密码</span>
       <button class="close" id="close" title="关闭">✕</button>
     </div>
     <div class="reason" id="reason"></div>
-    <input type="password" id="password" placeholder="请输入密码" autocomplete="off">
-    <div class="error" id="error"></div>
+    <div class="inputWrap">
+      <input type="password" id="password" placeholder="请输入密码" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="error idle" id="error"></div>
     <div class="actions">
       <button class="action" id="cancel">取消</button>
       <button class="action primary" id="ok">确定</button>
@@ -129,32 +231,61 @@
     const reasonEl = document.getElementById('reason');
     const input = document.getElementById('password');
     const errorEl = document.getElementById('error');
+    const okButton = document.getElementById('ok');
+    const cancelButton = document.getElementById('cancel');
     reasonEl.textContent = new URLSearchParams(location.search).get('reason') || '启用密码保护后，该操作需要验证密码。';
 
     let busy = false;
+    function setError(message, isError) {
+      errorEl.textContent = message || '';
+      errorEl.classList.toggle('idle', !isError);
+    }
+    function clearInvalid() {
+      input.classList.remove('invalid');
+      input.classList.remove('shake');
+    }
     function submit() {
       if (busy) return;
       const password = input.value;
       if (!password) {
-        errorEl.textContent = '请输入密码';
+        setError('请输入密码', true);
+        input.classList.add('invalid');
         return;
       }
       busy = true;
-      errorEl.textContent = '验证中…';
+      clearInvalid();
+      setError('正在验证…', false);
+      okButton.disabled = true;
+      cancelButton.disabled = true;
       ipcRenderer.send('security-attempt', { password });
     }
     function cancel() {
       ipcRenderer.send('security-prompt-cancel');
     }
+    input.addEventListener('input', () => {
+      if (errorEl.textContent) setError('', false);
+      clearInvalid();
+    });
     ipcRenderer.on('security-attempt-result', (_event, result) => {
       busy = false;
-      errorEl.textContent = (result && result.error) || '密码不正确';
+      okButton.disabled = false;
+      cancelButton.disabled = false;
+      setError((result && result.error) || '密码不正确', true);
       input.value = '';
+      input.classList.add('invalid', 'shake');
       input.focus();
+      // 抖动动画结束后移除类，便于下次失败重新触发
+      setTimeout(() => input.classList.remove('shake'), 260);
     });
-    document.getElementById('ok').addEventListener('click', submit);
-    document.getElementById('cancel').addEventListener('click', cancel);
+    okButton.addEventListener('click', submit);
+    cancelButton.addEventListener('click', cancel);
     document.getElementById('close').addEventListener('click', cancel);
+    // 材质底图：主进程截取验证窗背后的屏幕内容并裁好，这里挂上去淡入
+    ipcRenderer.on('popup-backdrop', (_event, dataUrl) => {
+      if (!dataUrl) return;
+      document.documentElement.style.setProperty('--popup-backdrop', `url("${dataUrl}")`);
+      document.body.classList.add('has-backdrop');
+    });
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') submit();
       else if (event.key === 'Escape') cancel();

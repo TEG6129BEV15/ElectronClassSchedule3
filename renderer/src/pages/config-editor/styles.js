@@ -193,17 +193,18 @@ export const useStyles = makeStyles({
   pageTitle: {
     ...shorthands.margin(0, 0, tokens.spacingVerticalXXS),
     fontFamily: FONT_DISPLAY,
-    fontSize: tokens.fontSizeBase600,
-    lineHeight: tokens.lineHeightBase600,
+    // 与软件设置统一：28px 标题 + 14px 描述
+    fontSize: tokens.fontSizeHero700,
+    lineHeight: tokens.lineHeightHero700,
     fontWeight: tokens.fontWeightSemibold,
     color: tokens.colorNeutralForeground1,
     whiteSpace: 'nowrap',
   },
   pageIntro: {
     ...shorthands.margin(0),
-    color: tokens.colorNeutralForeground3,
-    fontSize: tokens.fontSizeBase300,
-    lineHeight: tokens.lineHeightBase300,
+    color: tokens.colorNeutralForeground2,
+    fontSize: tokens.fontSizeBase400,
+    lineHeight: tokens.lineHeightBase400,
   },
 
   // ===== 通用卡片 / 表格 / 表单 =====

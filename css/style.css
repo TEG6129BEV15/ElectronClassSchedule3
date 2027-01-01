@@ -122,6 +122,42 @@
     width: auto;
 }
 
+/* ===== 紧凑课表：主界面宽度超出窗口时自动收缩课表组件 =====
+   渲染层判定内容超宽后给根节点加 data-schedule-compact="1"，并把课表目标宽度写入
+   --compact-schedule-width：刚好让整行回到窗口内的宽度（下限 450px，仍放不下才允许溢出）。
+   课表只渲染当前课程附近的一段，正在上的课程居中，两侧课程逐级淡化。 */
+html[data-schedule-compact="1"] .scheduleComponent {
+    width: var(--compact-schedule-width, 450px);
+    max-width: var(--compact-schedule-width, 450px);
+    min-width: 450px;
+    flex: 0 0 auto;
+    /* 宽度变化（进入紧凑/窗口变化）平滑收缩，避免整条课表瞬间变窄 */
+    transition: width .24s cubic-bezier(0.22, 0.61, 0.36, 1),
+        max-width .24s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+html[data-schedule-compact="1"] .classContainer {
+    /* 内容居中，首尾课程贴边时允许偏移；超出目标宽度的部分直接裁掉 */
+    justify-content: center;
+    overflow: hidden;
+}
+
+/* 格子不参与 flex 压缩：内容按自然宽度排布，放不下时才由容器裁切 */
+html[data-schedule-compact="1"] .classContainer > .class,
+html[data-schedule-compact="1"] .classContainer > .divider {
+    flex: 0 0 auto;
+}
+
+html[data-schedule-compact="1"] .classContainer > .compactEdge {
+    opacity: .45;
+    transition: opacity .3s ease;
+}
+
+html[data-schedule-compact="1"] .classContainer > .compactEdgeSoft {
+    opacity: .72;
+    transition: opacity .3s ease;
+}
+
 .globalContainer {
     position: fixed;
     top: var(--top-space);
@@ -486,12 +522,15 @@
    宽度=展开格子宽度（=课程名称+倒计时宽度之和） */
 .inlineProgress {
     position: absolute;
+    /* 左边缘与“科目 + 时间”文字对齐，宽度只覆盖标题文字区域，不撑满整卡 */
     left: 0;
-    right: 0;
-    bottom: 0;
+    right: auto;
+    width: 64px;
+    /* 与文字紧凑、与卡片底部留出 5px */
+    bottom: 5px;
     height: 3px;
-    border-radius: 2px;
-    background: var(--progress-track);
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.16);
     overflow: hidden;
 }
 
@@ -499,9 +538,9 @@
     display: block;
     height: 100%;
     width: 0;
-    border-radius: 2px;
+    border-radius: 9999px;
     background: var(--col-accent-bar, var(--col-current));
-    transition: width 0.3s linear;
+    transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 /* right 竖排模式：进度条用负边距跨越 classContainer 的 padding，
@@ -557,11 +596,12 @@
 /* 倒计日期组件的可选进度条（起始日 → 终止日） */
 .dateProgress {
     display: block;
-    width: 100%;
-    height: 3px;
-    margin-top: 3px;
-    border-radius: 2px;
-    background: var(--progress-track);
+    /* 固定 64px 宽、水平居中：不能再用百分比，卡片宽度变化时会跟着变短 */
+    width: 64px;
+    height: 3px !important;
+    margin: 4px auto 0;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.18);
     overflow: hidden;
 }
 
@@ -569,9 +609,9 @@
     display: block;
     height: 100%;
     width: 0;
-    border-radius: 2px;
+    border-radius: 9999px;
     background: var(--col-right);
-    transition: width 0.4s ease;
+    transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .timeSidebar {
@@ -610,13 +650,26 @@
     color: var(--accent-text-light, var(--col-right));
 }
 
-/* 倒计时右侧的“天”跟随同一套派生文字色 */
+/* “距离 / 还有 / 天”是普通小号角标：白色（浅色下为正文深色），不跟随强调色 */
 .rightSidebar .corner {
+    color: var(--col-text);
+}
+
+/* 目标名称：正文大小 + 强调色，与天数同色 */
+.countdownTarget {
     color: var(--accent-text-dark, var(--col-right));
 }
 
-[data-theme="light"] .rightSidebar .corner {
+[data-theme="light"] .countdownTarget {
     color: var(--accent-text-light, var(--col-right));
+}
+
+/* 低对比强调色兜底：浅色下用白色胶囊底承托（与天数一致） */
+[data-theme="light"] .countdownTarget[data-low-contrast="true"] {
+    background: rgba(255, 255, 255, 0.92);
+    border-radius: 6px;
+    padding: 0 6px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
 /* 用户强制使用低对比色时的兜底：浅色下加白色胶囊底承托 */
@@ -721,9 +774,9 @@
 /* 悬浮倒计时框内的时间段进度条 */
 .countdownProgress {
     margin-top: 4px;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--progress-track);
+    height: 3px;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.16);
     overflow: hidden;
 }
 
@@ -731,9 +784,16 @@
     display: block;
     height: 100%;
     width: 0;
-    border-radius: 2px;
+    border-radius: 9999px;
     background: var(--col-accent-bar, var(--col-current));
-    transition: width 0.3s linear;
+    transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* 浅色主题下白色半透明轨道几乎不可见，换成等价的深色半透明 */
+[data-theme="light"] .inlineProgress,
+[data-theme="light"] .dateProgress,
+[data-theme="light"] .countdownProgress {
+    background: rgba(0, 0, 0, 0.10);
 }
 
 /* “上课隐藏”时顶部小窗内的进度条 */
@@ -891,7 +951,7 @@ html[data-position="right"] .reminderText {
     align-items: center;
     justify-content: center;
     background: transparent;
-    /* 与课表条（.background）圆角一致，并裁剪底部进度条，避免边角超出组件 */
+    /* 与课表条（.background）圆角一致，并裁剪内部倒计时层，避免边角超出组件 */
     border-radius: var(--global-border-radius);
     overflow: hidden;
     pointer-events: none;
@@ -923,22 +983,195 @@ html[data-position="right"] .secondaryReminderText {
     text-orientation: upright;
     padding: 4px 0;
 }
-/* 进度条：贴课表条底边的细强调色线，剩余时间从右向左收缩（scaleX 1→0） */
+/* 倒计时层：铺满整个课表组件的遮罩，左边缘固定、右边界从右至左收缩（scaleX 1→0）；
+   移动边界（右侧）用同色渐变淡化到透明，避免生硬的竖直线 */
 .secondaryReminderBar {
     position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 3px;
+    inset: 0;
     z-index: 1;
-    background: var(--progress-track, rgba(128, 128, 128, 0.25));
     overflow: hidden;
 }
 .secondaryReminderBar i {
     display: block;
     height: 100%;
     width: 100%;
-    background: var(--secondary-reminder-bar-color, var(--col-right));
+    background: linear-gradient(to right,
+        var(--secondary-reminder-bar-color, rgba(0, 0, 0, 0.55)) calc(100% - 64px),
+        color-mix(in srgb, var(--secondary-reminder-bar-color, rgba(0, 0, 0, 0.55)) 0%, transparent) 100%);
     transform-origin: left center;
     transform: scaleX(1);
+}
+/* 右侧竖排模式：下边缘固定、上边界从下至上收缩，移动边界（上侧）淡化 */
+html[data-position="right"] .secondaryReminderBar i {
+    transform-origin: bottom center;
+    transform: scaleY(1);
+    background: linear-gradient(to top,
+        var(--secondary-reminder-bar-color, rgba(0, 0, 0, 0.55)) calc(100% - 64px),
+        color-mix(in srgb, var(--secondary-reminder-bar-color, rgba(0, 0, 0, 0.55)) 0%, transparent) 100%);
+}
+html[data-position="left"] .secondaryReminderBar i {
+    transform-origin: bottom center;
+    transform: scaleY(1);
+    background: linear-gradient(to top,
+        var(--secondary-reminder-bar-color, rgba(0, 0, 0, 0.55)) calc(100% - 64px),
+        color-mix(in srgb, var(--secondary-reminder-bar-color, rgba(0, 0, 0, 0.55)) 0%, transparent) 100%);
+}
+
+/* ===== 新增位点：顶部靠左 / 底部三档 / 左侧竖排 ===== */
+/* 顶部靠左：容器与内容都靠左 */
+[data-position="top-left"] .globalContainer {
+    left: var(--top-space);
+    right: auto;
+    transform: none;
+}
+/* 底部左右两档同样要移动整个容器：只对齐 .componentRows 内容看不出差别 */
+[data-position="bottom-left"] .globalContainer {
+    left: var(--top-space);
+    right: auto;
+    transform: none;
+}
+[data-position="bottom-right"] .globalContainer {
+    left: auto;
+    right: var(--top-space);
+    transform: none;
+}
+[data-position="top-left"] .componentRows,
+[data-position="bottom-left"] .componentRows {
+    align-items: flex-start;
+}
+[data-position="top-left"] .componentRow,
+[data-position="bottom-left"] .componentRow {
+    justify-content: flex-start;
+}
+
+/* 底部三档：窗口贴屏幕底部，布局与顶部同构（全宽、统一高度、课表条拉伸） */
+[data-position="bottom-right"] .componentRows {
+    align-items: flex-end;
+}
+[data-position="bottom-right"] .componentRow {
+    justify-content: flex-end;
+}
+[data-position^="bottom"] .componentRow {
+    align-items: stretch;
+}
+[data-position^="bottom"] .componentRow > [data-component-slot] {
+    height: var(--unified-component-height, auto);
+    box-sizing: border-box;
+}
+[data-position^="bottom"] .scheduleComponent {
+    display: flex;
+    flex-direction: column;
+}
+[data-position^="bottom"] .scheduleComponent > .classContainer {
+    flex: 1 1 auto;
+}
+[data-position^="bottom"] .scheduleComponent > .classContainer > .class {
+    align-self: center;
+}
+[data-position^="bottom"] .componentRow > .sidebar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+[data-position^="bottom"] .componentRow > .sidebar > .sidebarLine {
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    white-space: nowrap;
+}
+[data-position^="bottom"] .carouselComponent {
+    align-items: stretch;
+}
+[data-position^="bottom"] .carouselSlide.active {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+[data-position^="bottom"] .carouselSlide > [data-component-slot] {
+    flex: 1 1 auto;
+    height: 100%;
+}
+[data-position^="bottom"] .carouselSlide > .sidebar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+
+/* 左侧竖排：镜像右侧竖排，第 1 行最左，行内组件自上而下 */
+[data-position="left"] .globalContainer {
+    left: var(--top-space);
+    right: auto;
+    top: 50%;
+    transform: translateY(-50%);
+}
+[data-position="left"] .componentRows {
+    flex-direction: row;
+    align-items: stretch;
+}
+[data-position="left"] .componentRow {
+    flex-direction: column;
+    width: var(--right-column-width, auto);
+}
+[data-position="left"] .componentRow[data-component-row="1"] {
+    margin-top: 0;
+}
+[data-position="left"] .classContainer {
+    flex-direction: column;
+    align-items: center;
+}
+[data-position="left"] .componentRow > * {
+    width: 100%;
+    box-sizing: border-box;
+}
+[data-position="left"] .componentRow .classContainer {
+    width: 100%;
+}
+[data-position="left"] .componentRow .sidebar,
+[data-position="left"] .componentRow .customText {
+    text-align: center;
+}
+[data-position="left"] .classContainer .class {
+    margin: 1px 0;
+}
+[data-position="left"] .classContainer .divider {
+    width: 1.6em;
+    height: var(--divider-width);
+    margin: 4px 0;
+}
+[data-position="left"] .classContainer .currentClassExpanded,
+[data-position="left"] .classContainer .breakClassExpanded {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    align-self: stretch;
+    gap: 2px;
+    margin: 0;
+    padding-bottom: 0;
+}
+
+/* ===== 底部三档：行序倒置 + 悬浮倒计时向上弹出 ===== */
+[data-position^="bottom"] .componentRows {
+    /* 第 n+1 行显示在第 n 行上方（DOM 顺序不变，仅视觉倒序） */
+    flex-direction: column-reverse;
+}
+[data-position^="bottom"] .componentRow[data-component-row="1"] {
+    /* 倒序后第二行在课表上方，行间距改由 margin-bottom 承担 */
+    margin-top: 0;
+    margin-bottom: var(--second-component-row-offset, 20px);
+}
+[data-position^="bottom"] .countdownContainer {
+    /* 三角形挪到气泡下方，整体从课表条上边缘向上展开 */
+    display: flex;
+    flex-direction: column-reverse;
+    /* 水滴形变原点改到顶部中线，向上弹出时贴着课表条上边缘 */
+    transform-origin: 50% 0%;
+}
+[data-position^="bottom"] .triangle {
+    transform: rotate(180deg);
+}
+/* 向上弹出的气泡需要额外顶部空间：容器整体下移，窗口同步增高 */
+[data-position^="bottom"] .globalContainer {
+    top: calc(var(--top-space) + var(--bottom-popup-offset, 0px));
 }
